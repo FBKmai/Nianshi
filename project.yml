@@ -1,0 +1,89 @@
+name: Nianshi
+options:
+  developmentLanguage: zh-Hans
+  deploymentTarget:
+    iOS: '18.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    TARGETED_DEVICE_FAMILY: '1,2'
+    CURRENT_PROJECT_VERSION: '1'
+    MARKETING_VERSION: '1.0'
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Nianshi:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fbkmai.nianshi
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    info:
+      path: build/App-Info.plist
+      properties:
+        CFBundleDisplayName: 念时
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.fbkmai.nianshi.capture
+            CFBundleURLSchemes: [nianshi]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
+        NSMicrophoneUsageDescription: 语音速记需要麦克风。录音不会写入念时的文件。
+        NSSpeechRecognitionUsageDescription: 将说话内容转为文字。部分设备需通过 Apple 语音识别服务转写。
+        NSCalendarsFullAccessUsageDescription: 创建、更新和移除由念时关联的日程与提醒。
+        NSCalendarsWriteOnlyAccessUsageDescription: 将带期限的记录和提醒添加到系统日历。
+    dependencies:
+      - target: NianshiWidget
+        embed: true
+  NianshiWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fbkmai.nianshi.quick
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: build/Widget-Info.plist
+      properties:
+        CFBundleDisplayName: 念时速记
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  NianshiTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fbkmai.nianshi.tests
+    dependencies:
+      - target: Nianshi
+  NianshiUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fbkmai.nianshi.uitests
+        TEST_TARGET_NAME: Nianshi
+    dependencies:
+      - target: Nianshi
+schemes:
+  Nianshi:
+    build:
+      targets:
+        Nianshi: all
+    test:
+      gatherCoverageData: false
+      language: zh-Hans
+      region: CN
+      targets: [NianshiTests, NianshiUITests]

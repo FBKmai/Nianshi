@@ -1,0 +1,70 @@
+name: 念时 · iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'Docs/**']
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate Xcode project and select simulator
+        run: |
+          set -eo pipefail
+          xcodebuild -version
+          xcrun simctl help || true
+          xcrun simctl list devices available
+          command -v xcodegen || brew install xcodegen
+          mkdir -p build
+          xcodegen generate
+          udid=$(python3 Tools/simulator.py)
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid" -b
+      - name: Unit tests and display checks
+        id: check
+        run: |
+          set -eo pipefail
+          xcodebuild test -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Tests.xcresult -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|Test Case|passed|failed|SUCCEEDED|FAILED|Screen:'
+      - name: Collect screenshots
+        if: always() && steps.check.outcome != 'skipped'
+        run: |
+          if test -d build/Tests.xcresult; then
+            xcrun xcresulttool get test-results summary --path build/Tests.xcresult > build/summary.json || true
+            xcrun xcresulttool export attachments --path build/Tests.xcresult --output-path build/Screens || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nianshi-Display
+          path: |
+            build/Screens
+            build/summary.json
+            build/test.log
+          retention-days: 10
+      - name: Build unsigned device app
+        run: |
+          set -eo pipefail
+          xcodebuild build -project Nianshi.xcodeproj -scheme Nianshi -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/Derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO | tee build/device.log | grep -E 'warning:|error:|SUCCEEDED|FAILED'
+          mkdir -p build/Payload
+          ditto build/Derived/Build/Products/Release-iphoneos/Nianshi.app build/Payload/Nianshi.app
+          test -f build/Payload/Nianshi.app/PlugIns/NianshiWidget.appex/NianshiWidget
+          cd build && ditto -c -k --keepParent Payload Nianshi-unsigned.ipa
+          shasum -a 256 Nianshi-unsigned.ipa > SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nianshi-unsigned
+          path: |
+            build/Nianshi-unsigned.ipa
+            build/SHA256.txt
+          if-no-files-found: error

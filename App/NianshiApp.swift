@@ -1,0 +1,260 @@
+import SwiftUI
+import SwiftData
+
+@main
+struct NianshiApp: App {
+    @State private var store: Notebook?
+    @State private var failed = false
+    @AppStorage("appearance") private var appearance = 0
+    private let args = ProcessInfo.processInfo.arguments
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if let store {
+                    mainView(store).environmentObject(store).modelContainer(store.container)
+                        .preferredColorScheme(appearance == 0 ? nil : (appearance == 1 ? .light : .dark))
+                } else if failed {
+                    ContentUnavailableView {
+                        Label("无法打开本地记录", systemImage: "externaldrive.badge.exclamationmark")
+                    } description: { Text("请检查设备可用空间。念时不会自动清除或替换原资料。") }
+                    actions: { Button("重试") { load() } }
+                } else { ProgressView("正在打开念时…").task { load() } }
+            }.tint(Color(uiColor: .systemBlue)).environment(\.locale, Locale(identifier: "zh_CN"))
+        }
+    }
+    @ViewBuilder private func mainView(_ store: Notebook) -> some View {
+        #if DEBUG
+        let width = args.contains("-narrow") ? CGFloat(320) : CGFloat.infinity
+        let zoom = args.contains("-largeText")
+        let color: ColorScheme? = args.contains("-night") ? .dark : (args.contains("-UITest") ? .light : nil)
+        Home().frame(maxWidth: width).preferredColorScheme(color)
+            .transformEnvironment(\.dynamicTypeSize) { if zoom { $0 = .accessibility1 } }
+        #else
+        Home()
+        #endif
+    }
+    private func load() {
+        do {
+            #if DEBUG
+            store = try Notebook(preview: args.contains("-UITest"), sample: args.contains("-sample"))
+            #else
+            store = try Notebook()
+            #endif
+        } catch { failed = true }
+    }
+}
+
+enum Page: String, CaseIterable, Identifiable {
+    case today, tasks, ideas, calendar
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .today: "今天"; case .tasks: "清单"; case .ideas: "灵感"; case .calendar: "日历" }
+    }
+    var icon: String {
+        switch self { case .today: "sun.max"; case .tasks: "checklist"; case .ideas: "lightbulb"; case .calendar: "calendar" }
+    }
+}
+
+private enum Panel: String, Identifiable {
+    case new, quick, voice, settings
+    var id: String { rawValue }
+}
+
+private enum Order: String, CaseIterable { case deadline = "截止时间", newest = "最新创建", oldest = "最早创建" }
+
+struct Home: View {
+    @EnvironmentObject private var store: Notebook
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.scenePhase) private var phase
+    @State private var page: Page = .today
+    @State private var panel: Panel?
+    @State private var selection: UUID?
+    @State private var query = ""
+    @State private var search = false
+    @State private var showCompleted = false
+    @State private var order: Order = .deadline
+    @State private var date = Date()
+    @State private var pendingRoute: URL?
+    @State private var clock = Date()
+    private var hero: Record? {
+        let upcoming = store.visible.filter { !$0.isDone && $0.due != nil }.sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }
+        return upcoming.first { ($0.deadline ?? .distantPast) > clock } ?? upcoming.first
+    }
+    private var filtered: [Record] {
+        store.visible.filter { record in
+            if search && !query.isEmpty { return record.matches(query) }
+            switch page {
+            case .today: return record.kind == .task || record.due != nil
+            case .tasks: return record.kind == .task
+            case .ideas: return record.kind == .idea
+            case .calendar: return record.due.map { Calendar.current.isDate($0, inSameDayAs: date) } ?? false
+            }
+        }.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            if order == .deadline, a.deadline != b.deadline { return (a.deadline ?? .distantFuture) < (b.deadline ?? .distantFuture) }
+            return order == .oldest ? a.created < b.created : a.created > b.created
+        }
+    }
+    private var current: Record? { store.visible.first { $0.id == selection } }
+    var body: some View {
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= 685 && !type.isAccessibilitySize
+            HStack(spacing: 0) {
+                mainPane.frame(width: wide ? min(430, proxy.size.width * 0.47) : proxy.size.width)
+                if wide {
+                    Divider()
+                    if let focused = current ?? filtered.first(where: { !$0.isDone }) ?? filtered.first {
+                        RecordDetail(record: focused) { selection = nil }.id(focused.id)
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        ContentUnavailableView("从左侧选取记录", systemImage: "rectangle.split.2x1").frame(maxWidth: .infinity)
+                    }
+                }
+            }.background(Ink.paper.ignoresSafeArea())
+                .sheet(isPresented: Binding(get: { !wide && current != nil && panel == nil }, set: { if !$0 && !wide { selection = nil } })) {
+                    if let current {
+                        NavigationStack {
+                            RecordDetail(record: current) { selection = nil }.navigationBarTitleDisplayMode(.inline)
+                                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { selection = nil } } }
+                        }
+                    }
+                }
+        }
+        .sheet(item: $panel, onDismiss: drain) { mode in
+            switch mode {
+            case .settings: Preferences()
+            case .voice, .quick: CaptureSheet(ai: store.ai, voice: mode == .voice)
+            case .new:
+                Editor(new: Proposal(kind: page == .ideas ? .idea : .task, title: "", due: page == .calendar ? date : nil,
+                                     reminderMinutes: store.calendar.defaultReminderMinutes),
+                       link: page == .calendar && store.calendar.isEnabled)
+            }
+        }
+        .onChange(of: page) { _, _ in selection = nil; search = false; query = ""; showCompleted = false }
+        .onOpenURL { url in accept(url) }
+        .onReceive(NotificationCenter.default.publisher(for: QuickCaptureInbox.didReceive)) { _ in drain() }
+        .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending() } }
+        .onChange(of: selection) { _, id in if id == nil { drain() } }
+        .onAppear { drain(); store.retryPending() }
+        .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { clock = $0 }
+        .alert("本地存储", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+            Button("好") { store.error = nil }
+        } message: { Text(store.error ?? "") }
+    }
+    private func accept(_ url: URL) {
+        guard url.scheme == "nianshi", ["text", "voice"].contains(url.host ?? "") else { return }
+        if panel != nil || phase != .active { pendingRoute = url; return }
+        if selection != nil { pendingRoute = url; selection = nil; return }
+        pendingRoute = nil; panel = url.host == "voice" ? .voice : .quick
+    }
+    private func drain() { if let url = QuickCaptureInbox.takePendingURL() ?? pendingRoute { accept(url) } }
+    private var mainPane: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    header.id("top")
+                    if search {
+                        TextField("搜索标题、内容和标签", text: $query).submitLabel(.search).surface(14)
+                    } else if page == .today {
+                        Button { if let hero { selection = hero.id } else { panel = .quick } } label: { Hero(record: hero) }
+                            .buttonStyle(.plain).accessibilityIdentifier("hero")
+                    } else if page == .calendar {
+                        MonthGrid(date: $date, entries: store.visible)
+                    }
+                    if !store.draft.text.isEmpty {
+                        Button { panel = .quick } label: { Label("继续上次的速记", systemImage: "doc.text").font(.subheadline.bold()).surface(13) }
+                            .accessibilityIdentifier("draft")
+                    }
+                    if !store.pending.isEmpty {
+                        Button { panel = .settings } label: { Label("日历有 \(store.pending.count) 条待处理", systemImage: "calendar.badge.exclamationmark").font(.subheadline).foregroundStyle(.orange) }
+                    }
+                    rows
+                }.padding(.horizontal, 16).padding(.vertical, 12)
+            }.scrollDismissesKeyboard(.interactively).onChange(of: page) { _, _ in scroll.scrollTo("top", anchor: .top) }
+        }.safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 6) {
+                if !store.undoIDs.isEmpty {
+                    HStack {
+                        Text("已存入 \(store.undoIDs.count) 条").font(.callout); Spacer()
+                        Button("撤销") { store.undoBatch() }
+                        Button { store.clearUndo() } label: { Image(systemName: "xmark").padding(6) }.accessibilityLabel("关闭提示")
+                    }.surface(12).padding(.horizontal).task(id: store.undoIDs) {
+                        do { try await Task.sleep(for: .seconds(10)); store.clearUndo() } catch {}
+                    }
+                }
+                dock
+            }
+        }
+    }
+    private var header: some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(clock.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(search ? "搜索" : page.title).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
+            }.accessibilityIdentifier("pageTitle")
+            Spacer(minLength: 0)
+            Button { search.toggle(); query = "" } label: { Image(systemName: search ? "xmark" : "magnifyingglass").circleTool() }
+                .accessibilityLabel("搜索").accessibilityIdentifier("search")
+            Menu {
+                Button("新建记录", systemImage: "plus") { panel = .new }.accessibilityIdentifier("createItem")
+                Button("文字速记", systemImage: "keyboard") { panel = .quick }.accessibilityIdentifier("quickText")
+            } label: { Image(systemName: "plus").circleTool() }.accessibilityLabel("添加").accessibilityIdentifier("add")
+            Button { panel = .settings } label: { Image(systemName: "gearshape").circleTool() }
+                .accessibilityLabel("设置").accessibilityIdentifier("settings")
+        }.buttonStyle(.plain)
+    }
+    @ViewBuilder private var rows: some View {
+        let all = filtered
+        let open = all.filter { !$0.isDone }
+        let closed = all.filter(\.isDone).sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
+        HStack {
+            Text((search ? "搜索结果" : (page == .ideas ? "我的灵感" : (page == .calendar ? "当日事项" : "待完成"))) + "  \(open.count)").font(.headline)
+            Spacer()
+            Menu {
+                Picker("排序", selection: $order) { ForEach(Order.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
+            } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 44, height: 44) }.accessibilityLabel("排序")
+        }
+        if open.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: search ? "magnifyingglass" : page.icon).font(.title).foregroundStyle(Ink.blue)
+                Text(search ? "没有匹配的记录" : (page == .ideas ? "留住第一个灵感" : "暂时没有待办")).font(.headline)
+                if !search { Button(page == .ideas ? "新建灵感" : "新建待办", systemImage: "plus") { panel = .new }.accessibilityIdentifier("emptyNew") }
+            }.frame(maxWidth: .infinity).padding(.vertical, 14).surface()
+        }
+        ForEach(open) { item in row(item) }
+        if !closed.isEmpty {
+            Button { showCompleted.toggle() } label: {
+                HStack { Text("已完成  \(closed.count)"); Spacer(); Image(systemName: showCompleted ? "chevron.up" : "chevron.down") }
+                    .font(.headline).foregroundStyle(.secondary).frame(minHeight: 44).contentShape(Rectangle())
+            }.accessibilityIdentifier("completed")
+            if showCompleted || (search && !query.isEmpty) { ForEach(closed) { item in row(item) } }
+        }
+    }
+    private func row(_ item: Record) -> some View {
+        RecordRow(item: item, active: selection == item.id) { selection = item.id }
+    }
+    private var dock: some View {
+        HStack(spacing: 0) {
+            tab(.today); tab(.tasks)
+            Button { panel = .voice } label: {
+                Image(systemName: "mic.fill").font(.system(size: 23, weight: .semibold))
+                    .frame(width: 54, height: 54).foregroundStyle(.white).background(Ink.blue.gradient, in: Circle())
+                    .shadow(color: Ink.blue.opacity(0.22), radius: 6, y: 4)
+            }.accessibilityLabel("语音速记").accessibilityIdentifier("record")
+            tab(.ideas); tab(.calendar)
+        }.padding(.horizontal, 6).padding(.vertical, 8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 32))
+            .shadow(color: .black.opacity(0.07), radius: 14, y: 3).padding(.horizontal, 12).padding(.bottom, 5)
+            .sensoryFeedback(.selection, trigger: page)
+    }
+    private func tab(_ target: Page) -> some View {
+        Button { page = target } label: {
+            VStack(spacing: 4) {
+                Image(systemName: target.icon).font(.system(size: 19, weight: .medium))
+                Text(target.title).font(.caption.weight(.medium)).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            }.foregroundStyle(page == target ? Color.accentColor : Color.secondary)
+                .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
+        }.accessibilityIdentifier("tab-" + target.rawValue).accessibilityAddTraits(page == target ? .isSelected : [])
+    }
+}
+

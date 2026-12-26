@@ -1,0 +1,141 @@
+import SwiftUI
+
+struct MonthGrid: View {
+    @Binding var date: Date
+    let entries: [Record]
+    private var calendar: Calendar { Calendar.current }
+    private var start: Date { calendar.dateInterval(of: .month, for: date)?.start ?? date }
+    private var offset: Int { (calendar.component(.weekday, from: start) + 5) % 7 }
+    private var count: Int { calendar.range(of: .day, in: .month, for: date)?.count ?? 30 }
+    var body: some View {
+        VStack(spacing: 9) {
+            HStack {
+                arrow(-1)
+                Spacer()
+                Button { date = .now } label: {
+                    Text(date.formatted(.dateTime.year().month().locale(Locale(identifier: "zh_CN"))))
+                        .font(.headline).foregroundStyle(.primary)
+                }.accessibilityHint("返回今天")
+                Spacer(); arrow(1)
+            }
+            Grid(horizontalSpacing: 1, verticalSpacing: 3) {
+                GridRow {
+                    ForEach(Array("一二三四五六日"), id: \.self) { day in
+                        Text(String(day)).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                    }
+                }
+                ForEach(0..<((count + offset + 6) / 7), id: \.self) { week in
+                    GridRow {
+                        ForEach(0..<7, id: \.self) { weekday in
+                            let key = week * 7 + weekday - offset
+                            if key >= 0 && key < count, let d = calendar.date(byAdding: .day, value: key, to: start) {
+                                cell(d, number: key+1)
+                            } else { Color.clear.frame(height: 1) }
+                        }
+                    }
+                }
+            }.dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        }.surface(12)
+    }
+    private func arrow(_ step: Int) -> some View {
+        Button { date = calendar.date(byAdding: .month, value: step, to: date) ?? date } label: {
+            Image(systemName: step < 0 ? "chevron.left" : "chevron.right").frame(width: 44, height: 42)
+        }.accessibilityLabel(step < 0 ? "上个月" : "下个月")
+    }
+    private func cell(_ day: Date, number: Int) -> some View {
+        let selected = calendar.isDate(day, inSameDayAs: date)
+        let marked = entries.contains { item in !item.isDone && item.due.map { calendar.isDate($0, inSameDayAs: day) } == true }
+        return Button { date = day } label: {
+            VStack(spacing: 1) {
+                Text("\(number)").font(.subheadline.weight(.medium)).monospacedDigit().minimumScaleFactor(0.7)
+                Circle().fill(marked ? (selected ? Color.white : Ink.violet) : .clear).frame(width: 4, height: 4)
+            }.foregroundStyle(selected ? Color.white : (calendar.isDateInToday(day) ? Color.accentColor : Color.primary))
+                .frame(maxWidth: .infinity, minHeight: 38).background(selected ? Ink.blue : .clear, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(Deadline.label(day, timed: false, relative: false) + (marked ? " 有待办" : ""))
+    }
+}
+
+struct Preferences: View {
+    @EnvironmentObject var store: Notebook
+    @Environment(\.dismiss) var dismiss
+    @AppStorage("reviewAll") private var review = false
+    @AppStorage("appearance") private var appearance = 0
+    @State private var unlink: Record?
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    NavigationLink { AISettingsView(service: store.ai) } label: {
+                        Label("AI 服务与默认模型", systemImage: "sparkles")
+                    }.accessibilityIdentifier("aiSettings")
+                    Toggle("每次保存前核对", isOn: $review)
+                    NavigationLink { shortcutHelp } label: { Label("语音与快捷入口", systemImage: "mic") }
+                } header: { Text("智能速记") } footer: { Text("默认只在内容或日期不确定时询问。AI 仅接收速记文字；未配置时也能手动分类保存。") }
+                Section {
+                    NavigationLink { CalendarSettingsView(sync: store.calendar) } label: {
+                        Label("日历与提醒", systemImage: "calendar")
+                    }.accessibilityIdentifier("calendarSettings")
+                    NavigationLink { Trash() } label: { Label("回收站", systemImage: "trash") }
+                    Picker("外观", selection: $appearance) {
+                        Text("跟随系统").tag(0); Text("浅色").tag(1); Text("深色").tag(2)
+                    }
+                }
+                if !store.pending.isEmpty {
+                    Section("等待日历同步") {
+                        ForEach(store.pending) { item in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(item.title).bold(); Text(item.syncError ?? "等待同步").foregroundStyle(.secondary)
+                                HStack {
+                                    Button("重试") { store.sync(item) }
+                                    Spacer()
+                                    Button("解除关联", role: .destructive) { unlink = item }
+                                }.buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+                Section("关于念时") {
+                    Text("待办、灵感和转写草稿保存在本机，密钥保存在钥匙串。语音优先在设备上识别，必要时由 Apple 转写。开启日历后，日历服务将收到关联事项的标题与日期。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }.navigationTitle("设置").toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+                .confirmationDialog("不再管理该日程。日历中已有的提醒仍需手动处理。", isPresented: Binding(get: { unlink != nil }, set: { if !$0 { unlink = nil } }), titleVisibility: .visible) {
+                    Button("解除关联", role: .destructive) { if let unlink { store.forgetLink(unlink) } }
+                }
+        }
+    }
+    var shortcutHelp: some View {
+        List {
+            Section("轻点背面") {
+                Text("打开系统「快捷指令」，新建指令，添加念时的「打开念时速记」操作，选择语音，保存。再到「设置 → 辅助功能 → 触控 → 轻点背面」，选轻点两下并绑定该指令。")
+            }
+            Section("锁屏与控制中心") { Text("编辑锁屏或控制中心，添加「念时 · 语音速记」控件。也可以添加念时桌面小组件，或对 Siri 说「用念时语音速记」。") }
+            Section("权限") { Text("首次录音需要麦克风与语音识别权限。锁屏时系统可能需要先解锁。若上次仍有草稿，会先打开它，不会自动覆盖或发送。") }
+        }.navigationTitle("快捷入口")
+    }
+}
+
+struct Trash: View {
+    @EnvironmentObject var store: Notebook
+    @State private var purging: Record?
+    var body: some View {
+        let deleted = store.records.filter { $0.deletedAt != nil }
+        List {
+            ForEach(deleted) { item in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.title).bold()
+                    if item.pendingSync { Text("请先在设置里处理日历关联").font(.footnote).foregroundStyle(.secondary) }
+                    HStack {
+                        Button("恢复") { store.restore(item) }; Spacer()
+                        Button("永久删除", role: .destructive) { purging = item }.disabled(item.pendingSync)
+                    }.buttonStyle(.borderless)
+                }
+            }
+        }.navigationTitle("回收站").overlay { if deleted.isEmpty { ContentUnavailableView("回收站为空", systemImage: "trash") } }
+            .confirmationDialog("永久删除后无法恢复", isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }), titleVisibility: .visible) {
+                Button("永久删除", role: .destructive) { if let purging { store.purge(purging) } }
+            }
+    }
+}
+

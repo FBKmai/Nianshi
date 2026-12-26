@@ -1,0 +1,62 @@
+import AppIntents
+import Foundation
+
+nonisolated enum QuickCaptureRoute: String, AppEnum {
+    case voice
+    case text
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "速记方式"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .voice: "语音速记",
+        .text: "文字速记"
+    ]
+
+    var url: URL { URL(string: "nianshi://\(rawValue)")! }
+}
+
+/// The foreground App Intent and the app's scene share this in-process inbox.
+/// The notification is only a wake-up signal; drain once to handle cold and warm launches alike.
+@MainActor
+enum QuickCaptureInbox {
+    nonisolated static let didReceive = Notification.Name("Nianshi.QuickCaptureInbox.didReceive")
+    private static var pendingURL: URL?
+
+    fileprivate static func enqueue(_ route: QuickCaptureRoute) {
+        pendingURL = route.url
+        NotificationCenter.default.post(name: didReceive, object: nil)
+    }
+
+    static func takePendingURL() -> URL? {
+        defer { pendingURL = nil }
+        return pendingURL
+    }
+}
+
+/// Include this file in both targets, so a control can run the intent in the app.
+nonisolated struct QuickCaptureIntent: OpenIntent {
+    static let title: LocalizedStringResource = "打开念时速记"
+    static let description = IntentDescription("打开念时的语音或文字速记入口。")
+    static let openAppWhenRun = true // iOS 18
+
+    @available(iOS 26.0, *)
+    static let supportedModes: IntentModes = .foreground(.immediate)
+
+    @Parameter(title: "速记方式", default: .voice)
+    var target: QuickCaptureRoute
+
+    init() {}
+
+    init(target: QuickCaptureRoute) {
+        self.target = target
+    }
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("打开\(\.$target)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        QuickCaptureInbox.enqueue(target)
+        return .result()
+    }
+}

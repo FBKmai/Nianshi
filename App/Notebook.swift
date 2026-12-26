@@ -1,0 +1,143 @@
+import SwiftUI
+import SwiftData
+
+@MainActor final class Notebook: ObservableObject {
+    let container: ModelContainer
+    let calendar = CalendarSync()
+    let ai = AIService()
+    let draft: Scratchpad
+    @Published private(set) var records: [Record]
+    @Published var error: String?
+    @Published private(set) var undoIDs: [UUID] = []
+    private var working: Set<UUID> = []
+    private var dirty: Set<UUID> = []
+    private var context: ModelContext { container.mainContext }
+
+    init(preview: Bool = false, sample: Bool = false) throws {
+        let db = try ModelContainer(for: Record.self, Scratchpad.self,
+                                    configurations: ModelConfiguration(isStoredInMemoryOnly: preview))
+        container = db
+        let context = db.mainContext
+        context.autosaveEnabled = false
+        if let existing = try context.fetch(FetchDescriptor<Scratchpad>()).first {
+            draft = existing
+        } else {
+            let scratch = Scratchpad(); context.insert(scratch); draft = scratch
+        }
+        if sample && preview {
+            let now = Date()
+            let examples = [
+                Proposal(kind: .task, title: "把设计稿发给小林", note: "附上新版图标和配色方案。", due: now.addingTimeInterval(9332), hasTime: true, subtasks: ["整理文件", "发送邮件"], tags: ["设计"]),
+                Proposal(kind: .task, title: "给阳台的薄荷浇水", due: now.addingTimeInterval(86400)),
+                Proposal(kind: .task, title: "整理旅行照片，选一张喜欢的印成明信片寄给远方的朋友", due: now.addingTimeInterval(259200)),
+                Proposal(kind: .idea, title: "收藏一座城市的声音", note: "录下清晨的车站、雨落在屋檐的声音，做一张能听的地图。", tags: ["声音", "旅行"]),
+                Proposal(kind: .idea, title: "会呼吸的桌面小灯", note: "让灯光随着音乐缓缓起伏。", due: now.addingTimeInterval(604800)),
+                Proposal(kind: .task, title: "买一束洋甘菊")
+            ]
+            for (index, p) in examples.enumerated() {
+                let record = Record(p)
+                if index == 0 { record.checked = [0] }
+                if index == 5 { record.completedAt = now }
+                context.insert(record)
+            }
+        }
+        try context.save()
+        records = try context.fetch(FetchDescriptor<Record>(sortBy: [SortDescriptor(\Record.created, order: .reverse)]))
+    }
+
+    var visible: [Record] { records.filter { $0.deletedAt == nil } }
+    var pending: [Record] { records.filter { $0.pendingSync || $0.syncError != nil } }
+
+    @discardableResult func persist() -> Bool {
+        do { try context.save(); return true }
+        catch {
+            context.rollback()
+            self.error = "本机保存失败，请检查剩余空间，再试一次。"
+            return false
+        }
+    }
+    func updateDraft(_ text: String, reference: Date? = nil) {
+        if let reference { draft.reference = reference }
+        draft.text = text; persist()
+    }
+
+    @discardableResult func insert(_ proposals: [Proposal], source: String, links: [Bool],
+                                   clearDraft: Bool = false, allowUndo: Bool = false, checks: [[Int]] = []) -> Bool {
+        guard !proposals.isEmpty, !proposals.contains(where: { $0.cleanedTitle.isEmpty }) else { return false }
+        let additions = proposals.enumerated().map { i, p in
+            let item = Record(p, source: source, link: links.indices.contains(i) && links[i])
+            if checks.indices.contains(i) { item.checked = checks[i] }
+            return item
+        }
+        for record in additions { context.insert(record) }
+        if clearDraft { draft.text = "" }
+        guard persist() else { return false }
+        records.insert(contentsOf: additions, at: 0)
+        if allowUndo { undoIDs = additions.map(\.id) }
+        additions.filter(\.shouldLink).forEach { sync($0) }
+        return true
+    }
+
+    func undoBatch() {
+        let items = visible.filter { undoIDs.contains($0.id) }
+        guard let first = items.first else { clearUndo(); return }
+        if draft.text.isEmpty { draft.text = first.original; draft.reference = first.created }
+        items.forEach { $0.deletedAt = Date(); $0.pendingSync = $0.calendarID != nil || working.contains($0.id) }
+        if persist() { clearUndo(); items.filter(\.pendingSync).forEach { sync($0) } }
+    }
+    func clearUndo() { undoIDs = [] }
+
+    func toggle(_ item: Record) {
+        item.completedAt = item.isDone ? nil : Date()
+        commit(item)
+    }
+    func trash(_ item: Record) { item.deletedAt = Date(); commit(item) }
+    func restore(_ item: Record) { item.deletedAt = nil; commit(item) }
+    func purge(_ item: Record) {
+        guard !item.pendingSync, !working.contains(item.id), item.calendarID == nil else { return }
+        let key = item.id; context.delete(item)
+        if persist() { records.removeAll { $0.id == key } }
+    }
+    func commit(_ item: Record) {
+        item.pendingSync = item.shouldLink || item.calendarID != nil || working.contains(item.id)
+        if !item.pendingSync { item.syncError = nil }
+        if persist(), item.pendingSync { sync(item) }
+    }
+    func retryPending() {
+        guard calendar.isEnabled else { return }
+        for record in pending where record.syncError == nil { sync(record) }
+    }
+    func forgetLink(_ item: Record) {
+        guard !working.contains(item.id) else { return }
+        item.wantsCalendar = false; item.calendarID = nil; item.syncError = nil; item.pendingSync = false
+        persist()
+    }
+
+    // Serialize writes per record. Edits arriving during a permission prompt or an
+    // EventKit write use the just-returned identifier, never a second new event.
+    func sync(_ item: Record) {
+        let key = item.id
+        guard working.insert(key).inserted else { dirty.insert(key); return }
+        Task { @MainActor in
+            defer { working.remove(key) }
+            repeat {
+                dirty.remove(key)
+                do {
+                    if !calendar.isEnabled && (item.shouldLink || item.calendarID != nil) {
+                        item.syncError = "日历联动已关闭，请开启后重试，或解除关联。"
+                        persist(); return
+                    }
+                    if item.shouldLink, let due = item.due {
+                        item.calendarID = try await calendar.upsert(id: key, eventID: item.calendarID,
+                            title: item.title, due: due, hasTime: item.hasTime, reminderMinutes: item.reminderMinutes)
+                    } else if let event = item.calendarID {
+                        try await calendar.remove(id: key, eventID: event); item.calendarID = nil
+                    }
+                    item.syncError = nil; item.pendingSync = dirty.contains(key)
+                } catch { item.syncError = error.localizedDescription; item.pendingSync = true }
+                guard persist() else { return }
+            } while dirty.contains(key)
+        }
+    }
+}
+
