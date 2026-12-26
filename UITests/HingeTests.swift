@@ -14,7 +14,13 @@ final class HingeTests: XCTestCase {
         defer { device.orientation = .portrait; hinge.angle = 0 }
         func capture(_ name: String) {
             Thread.sleep(forTimeInterval: 2)
-            let frame = app.windows.firstMatch.frame
+            let screen = app.windows.firstMatch
+            for _ in 0..<12 {
+                let w = screen.frame.width
+                if name.hasPrefix("22-") ? (w > 300 && w < 540) : w > 630 { break }
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+            let frame = screen.frame
             print("Screen: \(name) hinge=\(hinge.angle) bounds=\(frame)")
             let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
         }

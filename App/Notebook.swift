@@ -29,6 +29,7 @@ import SwiftData
         } else {
             let scratch = Scratchpad(); context.insert(scratch); draft = scratch
         }
+        #if DEBUG
         if sample && preview {
             let now = Date()
             let examples = [
@@ -46,7 +47,17 @@ import SwiftData
                 context.insert(record)
             }
         }
-        #if DEBUG
+        if preview && ProcessInfo.processInfo.arguments.contains("-many") {
+            for i in 1...500 {
+                let name = i == 1 ? "一个需要跨行显示的长标题 · ProjectMaterialAndPrototypeRevisionsForTheNextSession" : "时间胶囊 · 记录 \(i)"
+                let due = Date().addingTimeInterval(Double(i-2)*86400)
+                let item = Record(Proposal(kind: .task, title: name, due: due, hasTime: true))
+                if i == 5 { item.archivedAt = .now }
+                if i == 6 { item.favorite = true }
+                if i == 7 { item.deletedAt = .now }
+                context.insert(item)
+            }
+        }
         if preview, let original = ProcessInfo.processInfo.environment["NS_SCENARIO_TEXT"] {
             draft.text = original; draft.reference = Date()
         }

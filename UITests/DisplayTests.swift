@@ -88,6 +88,32 @@ final class DisplayTests: XCTestCase {
         undo.tap(); XCTAssertTrue(draft.waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["openRow"].firstMatch.exists)
     }
+    func testCollections() {
+        for (target, label) in [("archiveList", "38-Archive"), ("savedList", "39-Saved")] {
+            let app = launch("-many")
+            app.buttons["settings"].tap()
+            let link = app.descendants(matching: .any)[target].firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 4)); if !link.isHittable { app.swipeUp() }
+            link.tap(); shot(label, app, dock: false); app.terminate()
+        }
+    }
+    func testStressListAndItemActions() {
+        let app = launch("-many", "-narrow")
+        app.buttons["tab-tasks"].tap(); shot("41-Many", app)
+        app.buttons["openRow"].firstMatch.tap()
+        let more = app.buttons["detailOptions"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 6)); more.tap(); shot("42-Options", app, dock: false)
+    }
+    func testProviderModels() {
+        let app = launch("-night")
+        app.buttons["settings"].tap()
+        let link = app.descendants(matching: .any)["aiSettings"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5)); link.tap()
+        let provider = app.buttons["provider-s2a"].firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout: 5)); provider.tap()
+        Thread.sleep(forTimeInterval: 0.7); app.swipeUp(velocity: .slow)
+        shot("40-Models", app, dock: false)
+    }
     func testPermissionAndTrash() {
         let app = launch("-sample")
         app.buttons["record"].tap()
@@ -105,6 +131,11 @@ final class DisplayTests: XCTestCase {
         shot("01-Today", app)
         app.buttons["tab-ideas"].tap(); shot("02-Ideas", app)
         app.buttons["tab-calendar"].tap(); shot("03-Calendar", app)
+        let heading = app.buttons["monthHeading"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 4))
+        let initial = heading.label
+        app.buttons["monthForward"].tap(); XCTAssertNotEqual(heading.label, initial)
+        app.buttons["monthBack"].tap(); XCTAssertEqual(heading.label, initial)
         app.buttons["tab-tasks"].tap(); shot("04-List", app)
         app.buttons["settings"].tap(); shot("05-Settings", app, dock: false)
         let link = app.descendants(matching: .any)["aiSettings"].firstMatch
@@ -120,6 +151,8 @@ final class DisplayTests: XCTestCase {
     func testDetailAndSync() {
         let app = launch("-sample", "-night")
         app.buttons["openRow"].firstMatch.tap()
+        let complete = app.buttons["detailComplete"].firstMatch
+        XCTAssertTrue(complete.waitForExistence(timeout: 6)); XCTAssertTrue(complete.isHittable)
         shot("15-Detail", app, dock: false)
         let close = app.buttons["关闭"].firstMatch
         if close.waitForExistence(timeout: 2) { close.tap() }

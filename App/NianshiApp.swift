@@ -90,8 +90,15 @@ struct Home: View {
     @State private var clock = Date()
     @State private var lockDetailLayout: Bool?
     private var hero: Record? {
-        let upcoming = store.visible.filter { !$0.isDone && $0.due != nil }.sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }
-        return upcoming.first { ($0.deadline ?? .distantPast) > clock } ?? upcoming.first
+        var future: (date: Date, item: Record)?
+        var late: (date: Date, item: Record)?
+        for item in store.visible where !item.isDone {
+            guard let date = item.deadline else { continue }
+            if date > clock {
+                if date < (future?.date ?? .distantFuture) { future = (date, item) }
+            } else if date < (late?.date ?? .distantFuture) { late = (date, item) }
+        }
+        return future?.item ?? late?.item
     }
     private var filtered: [Record] {
         store.visible.filter { record in
@@ -102,12 +109,14 @@ struct Home: View {
             case .ideas: return record.kind == .idea
             case .calendar: return record.due.map { Calendar.current.isDate($0, inSameDayAs: date) } ?? false
             }
-        }.sorted { a, b in
-            if a.pinned != b.pinned { return a.pinned }
-            if order == .priority && a.priority != b.priority { return a.priority > b.priority }
-            if order == .deadline, a.deadline != b.deadline { return (a.deadline ?? .distantFuture) < (b.deadline ?? .distantFuture) }
-            return order == .oldest ? a.created < b.created : a.created > b.created
-        }
+        }.map { ($0, order == .deadline ? $0.deadline ?? .distantFuture : .distantFuture) }
+            .sorted { left, right in
+                let (a, b) = (left.0, right.0)
+                if a.pinned != b.pinned { return a.pinned }
+                if order == .priority && a.priority != b.priority { return a.priority > b.priority }
+                if left.1 != right.1 { return left.1 < right.1 }
+                return order == .oldest ? a.created < b.created : a.created > b.created
+            }.map { $0.0 }
     }
     private var current: Record? { store.visible.first { $0.id == selection } }
     var body: some View {

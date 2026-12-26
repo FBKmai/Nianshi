@@ -183,71 +183,75 @@ struct RecordDetail: View {
     @State private var confirmDelete = false
     @State private var unlink = false
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Label(record.kind.label, systemImage: record.kind.symbol).font(.subheadline.bold()).foregroundStyle(record.kind == .task ? Ink.blue : Ink.violet)
-                    Spacer()
-                    Button("编辑", systemImage: "pencil") { presentation(true); edit = true }.buttonStyle(.bordered).accessibilityIdentifier("detailEdit")
-                    Menu {
-                        Button(record.pinned ? "取消置顶" : "置顶", systemImage: "pin") { record.pinned.toggle(); store.persist() }
-                        RecordActions(item: record, close: close)
-                        Button("移到回收站", systemImage: "trash", role: .destructive) { confirmDelete = true }
-                    } label: { Image(systemName: "ellipsis").circleTool() }
-                }
-                if record.due != nil && !record.isDone { Hero(record: record, inDetail: true) }
-                else { Text(record.title).font(.title.bold()).fixedSize(horizontal: false, vertical: true) }
-                if record.isDone, let completed = record.completedAt {
-                    Label("已完成 · " + Deadline.label(completed, timed: true), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                }
-                if !record.note.isEmpty { Text(record.note).textSelection(.enabled).lineSpacing(4).surface() }
-                if !record.isDone { BreakdownPanel(record: record) }
-                if !record.subtasks.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("清单  \(record.checked.count)/\(record.subtasks.count)").font(.headline)
-                        ForEach(record.subtasks.indices, id: \.self) { index in
-                            let done = record.checked.contains(index)
-                            Button {
-                                if done { record.checked.removeAll { $0 == index } } else { record.checked.append(index) }
-                                store.persist()
-                            } label: {
-                                Label(record.subtasks[index], systemImage: done ? "checkmark.circle.fill" : "circle")
-                                    .strikethrough(done).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                            }.buttonStyle(.plain)
-                        }
-                    }.surface()
-                }
-                if !record.tags.isEmpty { Text(record.tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(.secondary) }
-                if !record.original.isEmpty {
-                    DisclosureGroup("原始记录") { Text(record.original).foregroundStyle(.secondary).textSelection(.enabled).padding(.top, 8) }.surface()
-                }
-                if let reason = record.syncError {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label(reason, systemImage: "calendar.badge.exclamationmark").font(.callout)
-                        Button("重新同步") { store.sync(record) }
-                        Button("解除关联", role: .destructive) { unlink = true }
-                    }.surface()
-                } else if record.calendarID != nil && !store.calendar.canUpdate {
-                    Label("日程已添加。当前不可联动修改，变更请到苹果日历核对。", systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
-                } else if record.calendarID != nil {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("已添加到苹果日历", systemImage: "calendar.badge.checkmark")
-                        if let due = record.due {
-                            let base = record.hasTime ? due : Calendar.current.startOfDay(for: due)
-                            let alarms = [record.reminderMinutes, record.secondReminderMinutes].compactMap { $0 }.sorted(by: >)
-                            ForEach(alarms, id: \.self) { offset in
-                                let stamp = base.addingTimeInterval(-60 * Double(offset))
-                                Label(Deadline.label(stamp, timed: true), systemImage: "bell")
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Label(record.kind.label, systemImage: record.kind.symbol).font(.subheadline.bold()).foregroundStyle(record.kind == .task ? Ink.blue : Ink.violet)
+                        Spacer()
+                        Button("编辑", systemImage: "pencil") { presentation(true); edit = true }.buttonStyle(.bordered).accessibilityIdentifier("detailEdit")
+                        Menu {
+                            Button(record.pinned ? "取消置顶" : "置顶", systemImage: "pin") { record.pinned.toggle(); store.persist() }
+                            RecordActions(item: record, close: close)
+                            Button("移到回收站", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                        } label: { Image(systemName: "ellipsis").circleTool() }.accessibilityLabel("更多操作").accessibilityIdentifier("detailOptions")
+                    }
+                    if record.due != nil && !record.isDone { Hero(record: record, inDetail: true) }
+                    else { Text(record.title).font(.title.bold()).fixedSize(horizontal: false, vertical: true) }
+                    if record.isDone, let completed = record.completedAt {
+                        Label("已完成 · " + Deadline.label(completed, timed: true), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                    if !record.note.isEmpty { Text(record.note).textSelection(.enabled).lineSpacing(4).surface() }
+                    if !record.isDone { BreakdownPanel(record: record) }
+                    if !record.subtasks.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("清单  \(record.checked.count)/\(record.subtasks.count)").font(.headline)
+                            ForEach(record.subtasks.indices, id: \.self) { index in
+                                let done = record.checked.contains(index)
+                                Button {
+                                    if done { record.checked.removeAll { $0 == index } } else { record.checked.append(index) }
+                                    store.persist()
+                                } label: {
+                                    Label(record.subtasks[index], systemImage: done ? "checkmark.circle.fill" : "circle")
+                                        .strikethrough(done).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                                }.buttonStyle(.plain)
                             }
-                        }
-                    }.font(.subheadline).foregroundStyle(.secondary)
-                }
-                Button { store.toggle(record) } label: {
-                    Label(record.isDone ? "恢复未完成" : (record.kind == .idea ? "标记已实施" : "标记完成"), systemImage: record.isDone ? "arrow.uturn.backward" : "checkmark")
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
-                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-                Text("创建于 " + Deadline.label(record.created, timed: true, relative: false)).font(.caption).foregroundStyle(.secondary)
-            }.padding(18).frame(maxWidth: 680)
+                        }.surface()
+                    }
+                    if !record.tags.isEmpty { Text(record.tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(.secondary) }
+                    if !record.original.isEmpty {
+                        DisclosureGroup("原始记录") { Text(record.original).foregroundStyle(.secondary).textSelection(.enabled).padding(.top, 8) }.surface()
+                    }
+                    if let reason = record.syncError {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label(reason, systemImage: "calendar.badge.exclamationmark").font(.callout)
+                            Button("重新同步") { store.sync(record) }
+                            Button("解除关联", role: .destructive) { unlink = true }
+                        }.surface()
+                    } else if record.calendarID != nil && !store.calendar.canUpdate {
+                        Label("日程已添加。当前不可联动修改，变更请到苹果日历核对。", systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
+                    } else if record.calendarID != nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("已添加到苹果日历", systemImage: "calendar.badge.checkmark")
+                            if let due = record.due {
+                                let base = record.hasTime ? due : Calendar.current.startOfDay(for: due)
+                                let alarms = [record.reminderMinutes, record.secondReminderMinutes].compactMap { $0 }.sorted(by: >)
+                                ForEach(alarms, id: \.self) { offset in
+                                    let stamp = base.addingTimeInterval(-60 * Double(offset))
+                                    Label(Deadline.label(stamp, timed: true), systemImage: "bell")
+                                }
+                            }
+                        }.font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Text("创建于 " + Deadline.label(record.created, timed: true, relative: false)).font(.caption).foregroundStyle(.secondary)
+                }.padding(18).frame(maxWidth: 680)
+            }.clipped()
+            Button { store.toggle(record) } label: {
+                Label(record.isDone ? "恢复未完成" : (record.kind == .idea ? "标记已实施" : "标记完成"), systemImage: record.isDone ? "arrow.uturn.backward" : "checkmark")
+                    .frame(maxWidth: .infinity).padding(.vertical, 7)
+            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                .accessibilityIdentifier("detailComplete")
+                .frame(maxWidth: 680).padding(.horizontal, 18).padding(.vertical, 10)
         }.background(Ink.paper).sheet(isPresented: $edit, onDismiss: { presentation(false) }) { Editor(item: record) }
             .confirmationDialog("移到回收站？", isPresented: $confirmDelete) {
                 Button("移到回收站", role: .destructive) { store.trash(record); close() }

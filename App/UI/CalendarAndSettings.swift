@@ -8,6 +8,10 @@ struct MonthGrid: View {
     private var offset: Int { (calendar.component(.weekday, from: start) + 5) % 7 }
     private var count: Int { calendar.range(of: .day, in: .month, for: date)?.count ?? 30 }
     var body: some View {
+        let marked = Set(entries.compactMap { item -> Int? in
+            guard !item.isDone, let date = item.due else { return nil }
+            return CivilDay.key(date)
+        })
         VStack(spacing: 9) {
             HStack {
                 arrow(-1)
@@ -15,7 +19,7 @@ struct MonthGrid: View {
                 Button { date = .now } label: {
                     Text(date.formatted(.dateTime.year().month().locale(Locale(identifier: "zh_CN"))))
                         .font(.headline).foregroundStyle(.primary)
-                }.accessibilityHint("返回今天")
+                }.accessibilityHint("返回今天").accessibilityIdentifier("monthHeading")
                 Spacer(); arrow(1)
             }
             Grid(horizontalSpacing: 1, verticalSpacing: 3) {
@@ -29,22 +33,21 @@ struct MonthGrid: View {
                         ForEach(0..<7, id: \.self) { weekday in
                             let key = week * 7 + weekday - offset
                             if key >= 0 && key < count, let d = calendar.date(byAdding: .day, value: key, to: start) {
-                                cell(d, number: key+1)
+                                cell(d, number: key+1, marked: marked.contains(CivilDay.key(d)))
                             } else { Color.clear.frame(height: 1) }
                         }
                     }
                 }
             }.dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        }.surface(12)
+        }.buttonStyle(.borderless).surface(12)
     }
     private func arrow(_ step: Int) -> some View {
         Button { date = calendar.date(byAdding: .month, value: step, to: date) ?? date } label: {
             Image(systemName: step < 0 ? "chevron.left" : "chevron.right").frame(width: 44, height: 42)
-        }.accessibilityLabel(step < 0 ? "上个月" : "下个月")
+        }.accessibilityLabel(step < 0 ? "上个月" : "下个月").accessibilityIdentifier(step < 0 ? "monthBack" : "monthForward")
     }
-    private func cell(_ day: Date, number: Int) -> some View {
+    private func cell(_ day: Date, number: Int, marked: Bool) -> some View {
         let selected = calendar.isDate(day, inSameDayAs: date)
-        let marked = entries.contains { item in !item.isDone && item.due.map { calendar.isDate($0, inSameDayAs: day) } == true }
         return Button { date = day } label: {
             VStack(spacing: 1) {
                 Text("\(number)").font(.subheadline.weight(.medium)).monospacedDigit().minimumScaleFactor(0.7)
@@ -78,8 +81,8 @@ struct Preferences: View {
                     NavigationLink { CalendarSettingsView(sync: store.calendar) } label: {
                         Label("日历与提醒", systemImage: "calendar")
                     }.accessibilityIdentifier("calendarSettings")
-                    NavigationLink { CollectionView(archive: false) } label: { Label("我的收藏", systemImage: "star") }
-                    NavigationLink { CollectionView(archive: true) } label: { Label("归档", systemImage: "archivebox") }
+                    NavigationLink { CollectionView(archive: false) } label: { Label("我的收藏", systemImage: "star") }.accessibilityIdentifier("savedList")
+                    NavigationLink { CollectionView(archive: true) } label: { Label("归档", systemImage: "archivebox") }.accessibilityIdentifier("archiveList")
                     NavigationLink { Trash() } label: { Label("回收站", systemImage: "trash") }.accessibilityIdentifier("trashList")
                     Picker("外观", selection: $appearance) {
                         Text("跟随系统").tag(0); Text("浅色").tag(1); Text("深色").tag(2)
