@@ -21,16 +21,16 @@ jobs:
           xcodebuild -help 2>&1 | grep -iE 'downloadPlatform|runtime|Duo' || true
           xcrun simctl list runtimes
           df -h .
-          xcodebuild -downloadPlatform iOS -buildVersion 27.3 -architectureVariant arm64 2>&1 | tr '\r' '\n' | tail -20
+          xcodebuild -downloadPlatform iOS -buildVersion 27.4 -architectureVariant arm64 2>&1 | tr '\r' '\n' | tail -20
           xcrun simctl list runtimes
           xcrun simctl list devices available
           python3 - <<'PY'
           import json,subprocess,os,sys
           runtimes = json.loads(subprocess.check_output(['xcrun','simctl','list','runtimes','-j']))['runtimes']
           for r in runtimes:
-              if 'iOS-27-3' not in r['identifier']:continue
+              if 'iOS-27-4' not in r['identifier']:continue
               print('Checking',r['identifier'])
-              proc=subprocess.run(['xcrun','simctl','create','Duo QA','com.apple.CoreSimulator.SimDeviceType.iPhone-Duo',r['identifier']],text=True,capture_output=True)
+              proc=subprocess.run(['xcrun','simctl','create','iPhone Duo QA','com.apple.CoreSimulator.SimDeviceType.iPhone-Duo',r['identifier']],text=True,capture_output=True)
               print(proc.stdout,proc.stderr)
               if proc.returncode==0:
                   with open(os.environ['GITHUB_ENV'],'a') as env: print('UDID='+proc.stdout.strip(),file=env)
@@ -57,3 +57,4 @@ jobs:
             build/Screens
             build/summary.json
             build/hinge.log
+
