@@ -24,12 +24,15 @@ jobs:
           set -eo pipefail
           sudo xcode-select -s /Applications/Xcode_27.3.app
           xcodebuild -version
+          if ! xcrun simctl list runtimes | grep -q 'iOS-27-3$'; then
+            xcodebuild -downloadPlatform iOS -buildVersion 27.3 -architectureVariant arm64 2>&1 | tr '\r' '\n' | tail -5
+          fi
           xcrun simctl list runtimes
           xcrun simctl list devices available
           command -v xcodegen || brew install xcodegen
           mkdir -p build
           xcodegen generate
-          udid=$(python3 Tools/simulator.py)
+          udid=$(xcrun simctl create "iPhone Duo" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo com.apple.CoreSimulator.SimRuntime.iOS-27-3)
           echo "UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid" -b
       - name: Compile app, extension and tests
@@ -41,6 +44,7 @@ jobs:
         id: check
         run: |
           set -eo pipefail
+          xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" build/Derived/Build/Products/Debug-iphonesimulator/Nianshi.app
           xcrun simctl privacy "$UDID" grant calendar-full com.fbkmai.nianshi || xcrun simctl privacy "$UDID" grant calendar com.fbkmai.nianshi || true
           xcodebuild test-without-building -skip-testing:NianshiUITests/WideTests -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Tests.xcresult -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|Test Case|passed|failed|SUCCEEDED|FAILED|Screen:'
@@ -76,6 +80,9 @@ jobs:
             build/test.log
             build/compile.log
           retention-days: 10
+      - name: Check test and screenshot counts
+        run: |
+          python3 Tools/check_results.py build
       - name: Build unsigned device app
         run: |
           set -eo pipefail
@@ -84,6 +91,7 @@ jobs:
           ditto build/Derived/Build/Products/Release-iphoneos/Nianshi.app build/Payload/Nianshi.app
           test -f build/Payload/Nianshi.app/PlugIns/NianshiWidget.appex/NianshiWidget
           cd build && ditto -c -k --keepParent Payload Nianshi-unsigned.ipa
+          python3 ../Tools/check_package.py Nianshi-unsigned.ipa
           shasum -a 256 Nianshi-unsigned.ipa > SHA256.txt
       - uses: actions/upload-artifact@v4
         with:

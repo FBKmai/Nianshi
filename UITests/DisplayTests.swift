@@ -5,6 +5,7 @@ final class DisplayTests: XCTestCase {
     private func launch(_ options: String...) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-UITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + options
+        if #available(iOS 27.3, *) { XCUIDevice.shared.hinge?.angle = 0 }
         app.launch()
         XCTAssertTrue(app.buttons["tab-today"].waitForExistence(timeout: 15))
         return app
@@ -27,6 +28,57 @@ final class DisplayTests: XCTestCase {
                 right = frame.maxX
             }
         }
+    }
+    func testMenuAndSwipe() {
+        let app = launch("-sample")
+        app.buttons["tab-tasks"].tap()
+        let row = app.buttons["openRow"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 6)); row.swipeLeft()
+        shot("29-Swipe", app)
+        let later = app.buttons["延期一天"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5)); later.tap()
+        app.buttons["add"].tap(); shot("30-NewMenu", app, dock: false)
+    }
+    func testSearchAndGuide() {
+        let app = launch("-sample")
+        app.buttons["search"].tap(); shot("31-Search", app)
+        app.buttons["settings"].tap()
+        let entry = app.descendants(matching: .any)["shortcutGuide"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 4)); entry.tap(); shot("32-ShortcutGuide", app, dock: false)
+    }
+    func testReplayWithRecovery() throws {
+        let url = try XCTUnwrap(Bundle(for: DisplayTests.self).url(forResource: "Scenario", withExtension: "json"))
+        let raw = try Data(contentsOf: url)
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        var proposals = try XCTUnwrap(fixture["response"] as? [[String: Any]])
+        // Use relative dates so the test remains valid after the recorded dates pass.
+        let fmt = DateFormatter(); fmt.locale = Locale(identifier: "en_US_POSIX"); fmt.dateFormat = "yyyy-MM-dd"
+        proposals[0]["dueDate"] = fmt.string(from: Date().addingTimeInterval(86400))
+        proposals[2]["dueDate"] = fmt.string(from: Date().addingTimeInterval(604800))
+        let reply = try JSONSerialization.data(withJSONObject: ["proposals":proposals])
+        let app = XCUIApplication()
+        app.launchArguments = ["-UITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment = ["NS_SCENARIO_TEXT":try XCTUnwrap(fixture["input"] as? String),
+                                 "NS_SCENARIO_REPLY":String(decoding: reply, as: UTF8.self), "NS_FAIL_FIRST":"1"]
+        app.launch()
+        let draft = app.buttons["draft"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 12)); draft.tap()
+        let hide = app.buttons["hideKeyboard"].firstMatch
+        if hide.waitForExistence(timeout: 4) { hide.tap() }
+        let parse = app.buttons["organize"].firstMatch
+        XCTAssertTrue(parse.waitForExistence(timeout: 6))
+        if !parse.isHittable { app.swipeUp() }; parse.tap()
+        Thread.sleep(forTimeInterval: 1.6)
+        if !parse.isHittable { app.swipeUp() }; shot("33-Retry", app, dock: false)
+        parse.tap()
+        // No calendar authorization in this preference profile: only the contract needs review.
+        let confirm = app.buttons["saveBatch"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8)); shot("34-PartialReview", app, dock: false)
+        confirm.tap()
+        let undo = app.buttons["undoBatch"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 6)); shot("35-Batch", app)
+        undo.tap(); XCTAssertTrue(draft.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["openRow"].firstMatch.exists)
     }
     func testDisplay() {
         let app = launch("-sample")

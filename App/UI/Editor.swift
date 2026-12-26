@@ -28,7 +28,6 @@ struct EditBuffer: Identifiable {
 struct EntryFields: View {
     @Binding var edit: EditBuffer
     @ObservedObject var calendar: CalendarSync
-    @Environment(\.dynamicTypeSize) var size
     @State private var tagInput = ""
     private var date: Binding<Date> {
         Binding(get: { edit.value.due ?? .now }, set: { edit.value.due = $0 })
@@ -196,8 +195,11 @@ struct RecordDetail: View {
                         Button("移到回收站", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: { Image(systemName: "ellipsis").circleTool() }
                 }
-                if record.due != nil && !record.isDone { Hero(record: record) }
+                if record.due != nil && !record.isDone { Hero(record: record, inDetail: true) }
                 else { Text(record.title).font(.title.bold()).fixedSize(horizontal: false, vertical: true) }
+                if record.isDone, let completed = record.completedAt {
+                    Label("已完成 · " + Deadline.label(completed, timed: true), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
                 if !record.note.isEmpty { Text(record.note).textSelection(.enabled).lineSpacing(4).surface() }
                 if !record.isDone { BreakdownPanel(record: record) }
                 if !record.subtasks.isEmpty {
@@ -228,7 +230,17 @@ struct RecordDetail: View {
                 } else if record.calendarID != nil && !store.calendar.canUpdate {
                     Label("日程已添加。当前不可联动修改，变更请到苹果日历核对。", systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                 } else if record.calendarID != nil {
-                    Label("已添加到苹果日历", systemImage: "calendar.badge.checkmark").font(.subheadline).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("已添加到苹果日历", systemImage: "calendar.badge.checkmark")
+                        if let due = record.due {
+                            let base = record.hasTime ? due : Calendar.current.startOfDay(for: due)
+                            let alarms = [record.reminderMinutes, record.secondReminderMinutes].compactMap { $0 }.sorted(by: >)
+                            ForEach(alarms, id: \.self) { offset in
+                                let stamp = base.addingTimeInterval(-60 * Double(offset))
+                                Label(Deadline.label(stamp, timed: true), systemImage: "bell")
+                            }
+                        }
+                    }.font(.subheadline).foregroundStyle(.secondary)
                 }
                 Button { store.toggle(record) } label: {
                     Label(record.isDone ? "恢复未完成" : (record.kind == .idea ? "标记已实施" : "标记完成"), systemImage: record.isDone ? "arrow.uturn.backward" : "checkmark")

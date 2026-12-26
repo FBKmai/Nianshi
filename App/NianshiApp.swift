@@ -112,11 +112,15 @@ struct Home: View {
     var body: some View {
         GeometryReader { proxy in
             let wide = lockDetailLayout ?? (proxy.size.width >= 640 && !type.isAccessibilitySize)
+            let contents = filtered
+            let selected = current.flatMap { item in contents.contains(where: { $0.id == item.id }) ? item : nil }
+            let focus = selected ?? contents.first(where: { !$0.isDone }) ?? contents.first
             HStack(spacing: 0) {
-                mainPane.frame(width: wide ? min(430, proxy.size.width * 0.47) : proxy.size.width)
+                mainPane(wide: wide, active: wide ? focus?.id : nil, contents: contents)
+                    .frame(width: wide ? min(430, proxy.size.width * 0.47) : proxy.size.width)
                 if wide {
                     Divider()
-                    if let focused = current ?? filtered.first(where: { !$0.isDone }) ?? filtered.first {
+                    if let focused = focus {
                         RecordDetail(record: focused, presentation: { lockDetailLayout = $0 ? true : nil }) { selection = nil }.id(focused.id)
                             .frame(maxWidth: .infinity)
                     } else {
@@ -143,7 +147,9 @@ struct Home: View {
                        link: page == .calendar && store.calendar.isEnabled)
             }
         }
+        .onChange(of: date) { _, _ in selection = nil }
         .onChange(of: page) { _, _ in selection = nil; search = false; query = ""; showCompleted = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clock = Date() }
         .onOpenURL { url in accept(url) }
         .onReceive(NotificationCenter.default.publisher(for: QuickCaptureInbox.didReceive)) { _ in drain() }
         .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending() } }
@@ -162,37 +168,37 @@ struct Home: View {
         pendingRoute = nil; panel = url.host == "voice" ? .voice : .quick
     }
     private func drain() { if let url = QuickCaptureInbox.takePendingURL() ?? pendingRoute { accept(url) } }
-    private var mainPane: some View {
+    private func mainPane(wide: Bool, active: UUID?, contents: [Record]) -> some View {
         VStack(spacing: 4) {
-        ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    header.id("top")
-                    if search {
-                        TextField("搜索标题、内容和标签", text: $query).submitLabel(.search).surface(14)
-                    } else if page == .today {
-                        let upcoming = hero
-                        Button { if let upcoming { selection = upcoming.id } else { panel = .quick } } label: { Hero(record: upcoming) }
-                            .buttonStyle(.plain).accessibilityIdentifier("hero")
-                    } else if page == .calendar {
-                        MonthGrid(date: $date, entries: store.visible)
-                    }
-                    if !store.draft.text.isEmpty {
-                        Button { panel = .quick } label: { Label("继续上次的速记", systemImage: "doc.text").font(.subheadline.bold()).surface(13) }
-                            .accessibilityIdentifier("draft")
-                    }
-                    if !store.pending.isEmpty {
-                        Button { panel = .settings } label: { Label("日历有 \(store.pending.count) 条待处理", systemImage: "calendar.badge.exclamationmark").font(.subheadline).foregroundStyle(.orange) }
-                    }
-                    rows
-                }.padding(.horizontal, 16).padding(.vertical, 12)
-            }.scrollDismissesKeyboard(.interactively).onChange(of: page) { _, _ in scroll.scrollTo("top", anchor: .top) }
-        }.clipped()
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        header.id("top")
+                        if search {
+                            TextField("搜索标题、内容和标签", text: $query).submitLabel(.search).surface(14)
+                        } else if page == .today && !wide {
+                            let upcoming = hero
+                            Button { if let upcoming { selection = upcoming.id } else { panel = .quick } } label: { Hero(record: upcoming) }
+                                .buttonStyle(.plain).accessibilityIdentifier("hero")
+                        } else if page == .calendar {
+                            MonthGrid(date: $date, entries: store.visible)
+                        }
+                        if !store.draft.text.isEmpty {
+                            Button { panel = .quick } label: { Label("继续上次的速记", systemImage: "doc.text").font(.subheadline.bold()).surface(13) }
+                                .accessibilityIdentifier("draft")
+                        }
+                        if !store.pending.isEmpty {
+                            Button { panel = .settings } label: { Label("日历有 \(store.pending.count) 条待处理", systemImage: "calendar.badge.exclamationmark").font(.subheadline).foregroundStyle(.orange) }
+                        }
+                        rows(contents, active: active)
+                    }.padding(.horizontal, 16).padding(.vertical, 12)
+                }.scrollDismissesKeyboard(.interactively).onChange(of: page) { _, _ in scroll.scrollTo("top", anchor: .top) }
+            }.clipped()
             VStack(spacing: 6) {
                 if !store.undoIDs.isEmpty {
                     HStack {
                         Text("已存入 \(store.undoIDs.count) 条").font(.callout); Spacer()
-                        Button("撤销") { store.undoBatch() }
+                        Button("撤销") { store.undoBatch() }.accessibilityIdentifier("undoBatch")
                         Button { store.clearUndo() } label: { Image(systemName: "xmark").padding(6) }.accessibilityLabel("关闭提示")
                     }.surface(12).padding(.horizontal).task(id: store.undoIDs) {
                         do { try await Task.sleep(for: .seconds(10)); store.clearUndo() } catch {}
@@ -220,8 +226,7 @@ struct Home: View {
                 .accessibilityLabel("设置").accessibilityIdentifier("settings")
         }.buttonStyle(.plain)
     }
-    @ViewBuilder private var rows: some View {
-        let all = filtered
+    @ViewBuilder private func rows(_ all: [Record], active: UUID?) -> some View {
         let open = all.filter { !$0.isDone }
         let closed = all.filter(\.isDone).sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
         HStack {
@@ -238,17 +243,17 @@ struct Home: View {
                 if !search { Button(page == .ideas ? "新建灵感" : "新建待办", systemImage: "plus") { panel = .new }.accessibilityIdentifier("emptyNew") }
             }.frame(maxWidth: .infinity).padding(.vertical, 14).surface()
         }
-        ForEach(open) { item in row(item) }
+        ForEach(open) { item in row(item, active: active) }
         if !closed.isEmpty {
             Button { showCompleted.toggle() } label: {
                 HStack { Text("已完成  \(closed.count)"); Spacer(); Image(systemName: showCompleted ? "chevron.up" : "chevron.down") }
                     .font(.headline).foregroundStyle(.secondary).frame(minHeight: 44).contentShape(Rectangle())
             }.accessibilityIdentifier("completed")
-            if showCompleted || (search && !query.isEmpty) { ForEach(closed) { item in row(item) } }
+            if showCompleted || (search && !query.isEmpty) { ForEach(closed) { item in row(item, active: active) } }
         }
     }
-    private func row(_ item: Record) -> some View {
-        RecordRow(item: item, active: selection == item.id) { selection = item.id }
+    private func row(_ item: Record, active: UUID?) -> some View {
+        RecordRow(item: item, active: active == item.id) { selection = item.id }
     }
     private var dock: some View {
         HStack(spacing: 0) {

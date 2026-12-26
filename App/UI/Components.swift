@@ -57,16 +57,17 @@ struct BlueHour: View {
 
 struct Hero: View {
     let record: Record?
+    var inDetail = false
     @Environment(\.dynamicTypeSize) var typeSize
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { time in
             let late = (record?.deadline ?? .distantFuture) <= time.date
             VStack(alignment: .leading, spacing: 10) {
                 if let record, let due = record.due {
-                    Label(late ? "已过截止时间" : "最近截止", systemImage: "hourglass").font(.subheadline.bold())
+                    Label(late ? "已过截止时间" : (inDetail ? "距截止还有" : "最近截止"), systemImage: "hourglass").font(.subheadline.bold())
                     Text(Deadline.remaining(due, timed: record.hasTime, now: time.date))
                         .font(.system(.largeTitle, design: .rounded, weight: .semibold)).monospacedDigit()
-                        .minimumScaleFactor(0.72).fixedSize(horizontal: false, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(record.title).font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text(Deadline.label(due, timed: record.hasTime)).font(.subheadline).foregroundStyle(.white.opacity(0.9))
                 } else {
@@ -76,7 +77,9 @@ struct Hero: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, typeSize.isAccessibilitySize ? 0 : 44).padding(21)
-                .foregroundStyle(.white).background(BlueHour(late: late))
+                .foregroundStyle(.white).background {
+                    BlueHour(late: late).overlay(.black.opacity(typeSize.isAccessibilitySize ? 0.32 : 0))
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         }
     }
@@ -87,8 +90,35 @@ struct RecordRow: View {
     var active: Bool = false
     let select: () -> Void
     @EnvironmentObject var store: Notebook
-    @Environment(\.dynamicTypeSize) var size
+    @State private var swiping: CGFloat = 0
+    @State private var revealed = false
     var body: some View {
+        rowContent
+            .offset(x: max(-144, min(0, (revealed ? -144 : 0) + swiping)))
+            .overlay(alignment: .trailing) {
+                if revealed || swiping < 0 {
+                    HStack(spacing: 0) {
+                        Button { revealed = false; store.postpone(item, days: 1) } label: {
+                            Label("延期一天", systemImage: "clock.arrow.circlepath").frame(width: 72, height: 54).background(Ink.blue)
+                        }.disabled(item.isDone)
+                        Button { revealed = false; store.trash(item) } label: {
+                            Label("移到回收站", systemImage: "trash").frame(width: 72, height: 54).background(.red)
+                        }
+                    }.buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .offset(x: max(0, min(144, (revealed ? 0 : 144) + swiping)))
+                }
+            }.clipped()
+            .simultaneousGesture(DragGesture(minimumDistance: 22, coordinateSpace: .global)
+                .onChanged { drag in
+                    if abs(drag.translation.width) > 1.5 * abs(drag.translation.height) { swiping = drag.translation.width }
+                }.onEnded { _ in
+                    withAnimation(.snappy(duration: 0.22)) {
+                        if abs(swiping) > 35 { revealed = swiping < 0 }; swiping = 0
+                    }
+                })
+    }
+    private var rowContent: some View {
         HStack(alignment: .top, spacing: 0) {
             Button {
                 store.toggle(item)
@@ -99,7 +129,7 @@ struct RecordRow: View {
             }.accessibilityLabel(item.isDone ? "恢复：\(item.title)" : "完成：\(item.title)")
                 .accessibilityIdentifier(item.isDone ? "undoDone" : "finishRow")
                 .sensoryFeedback(.success, trigger: item.isDone) { _, value in value }
-            Button(action: select) {
+            Button { if revealed { revealed = false } else { select() } } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         if item.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange) }

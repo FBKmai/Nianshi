@@ -21,11 +21,14 @@ final class HingeTests: XCTestCase {
         XCTAssertTrue(app.buttons["tab-ideas"].waitForExistence(timeout: 12))
         app.buttons["tab-ideas"].tap()
         hinge.angle = .pi
-        capture("19-Unfolded")
+        capture("19-InnerLandscape")
+        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, 630)
         device.orientation = .landscapeLeft
-        capture("20-DuoLandscape")
+        capture("20-InnerPortrait")
+        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, 630)
         let edit = app.buttons["detailEdit"].firstMatch
-        if edit.waitForExistence(timeout: 4) {
+        XCTAssertTrue(edit.waitForExistence(timeout: 4))
+        do {
             edit.tap()
             let title = app.descendants(matching: .any)["titleField"].firstMatch
             XCTAssertTrue(title.waitForExistence(timeout: 5)); title.tap(); title.typeText("Verify")
@@ -33,8 +36,7 @@ final class HingeTests: XCTestCase {
             device.orientation = .portrait; hinge.angle = 0
             capture("22-EditOuter")
             XCTAssertTrue(title.waitForExistence(timeout: 6)); XCTAssertTrue((title.value as? String)?.contains("Verify") == true)
-        } else {
-            hinge.angle = 0; capture("22-Refolded")
+            XCTAssertLessThan(app.windows.firstMatch.frame.width, 540)
         }
     }
 }

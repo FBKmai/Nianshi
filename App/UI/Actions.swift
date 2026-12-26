@@ -85,7 +85,10 @@ struct BreakdownPanel: View {
             defer { if !Task.isCancelled { busy = false } }
             do {
                 let steps = try await store.ai.breakDown(title: title, note: note)
-                if !Task.isCancelled { results = steps }
+                if !Task.isCancelled {
+                    results = steps.filter { !record.subtasks.contains($0) }
+                    if results.isEmpty { errorText = "没有新的步骤。补充具体目标后可以再试。" }
+                }
             } catch { if !Task.isCancelled { errorText = error.localizedDescription } }
         }
     }

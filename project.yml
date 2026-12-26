@@ -70,7 +70,7 @@ targets:
   NianshiUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources: [UITests, Tests/Scenario.json]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.fbkmai.nianshi.uitests

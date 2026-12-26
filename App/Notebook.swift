@@ -4,7 +4,7 @@ import SwiftData
 @MainActor final class Notebook: ObservableObject {
     let container: ModelContainer
     let calendar = CalendarSync()
-    let ai = AIService()
+    let ai: AIService
     let draft: Scratchpad
     @Published private(set) var records: [Record]
     @Published var error: String?
@@ -17,6 +17,11 @@ import SwiftData
         let db = try ModelContainer(for: Record.self, Scratchpad.self,
                                     configurations: databaseURL.map { ModelConfiguration(url: $0) } ?? ModelConfiguration(isStoredInMemoryOnly: preview))
         container = db
+        #if DEBUG
+        ai = preview ? (ScenarioTransport.makeService() ?? AIService()) : AIService()
+        #else
+        ai = AIService()
+        #endif
         let context = db.mainContext
         context.autosaveEnabled = false
         if let existing = try context.fetch(FetchDescriptor<Scratchpad>()).first {
@@ -41,6 +46,11 @@ import SwiftData
                 context.insert(record)
             }
         }
+        #if DEBUG
+        if preview, let original = ProcessInfo.processInfo.environment["NS_SCENARIO_TEXT"] {
+            draft.text = original; draft.reference = Date()
+        }
+        #endif
         try context.save()
         records = try context.fetch(FetchDescriptor<Record>(sortBy: [SortDescriptor(\Record.created, order: .reverse)]))
     }

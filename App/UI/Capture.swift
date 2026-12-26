@@ -19,6 +19,7 @@ struct CaptureSheet: View {
     @State private var confirmClear = false
     @State private var finishing = false
     @State private var listening = false
+    @State private var voiceUsesAI = false
     @State private var reviews: [EditBuffer] = []
     @State private var ready: [EditBuffer] = []
     @State private var task: Task<Void, Never>?
@@ -68,7 +69,7 @@ struct CaptureSheet: View {
                         if ai.isConfigured {
                             Button { organize() } label: {
                                 Label("AI 整理", systemImage: "sparkles").frame(maxWidth: .infinity).padding(.vertical, 6)
-                            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(cleaned.isEmpty)
+                            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(cleaned.isEmpty).accessibilityIdentifier("organize")
                             Text("仅将文字发送至当前供应商 · \(ai.currentModel)").font(.footnote).foregroundStyle(.secondary)
                         } else {
                             NavigationLink { AISettingsView(service: ai) } label: { Label("配置 AI 与默认模型", systemImage: "slider.horizontal.3") }
@@ -133,7 +134,7 @@ struct CaptureSheet: View {
         if recorder.isStarting { return "正在准备麦克风…" }
         if finishing { return "正在完成转写…" }
         if recorder.isRecording && endOnPause { return "停顿 4 秒自动结束，也可轻点停止" }
-        if recorder.isRecording { return ai.isConfigured ? "轻点结束，自动交给 AI 整理" : "轻点结束，保留转写文字" }
+        if recorder.isRecording { return voiceUsesAI ? "轻点结束，自动交给 AI 整理" : "轻点结束，保留转写文字" }
         return "轻点麦克风说话，也可以直接打字"
     }
     private var waves: some View {
@@ -158,6 +159,7 @@ struct CaptureSheet: View {
         }
     }
     private func startVoice() {
+        voiceUsesAI = ai.isConfigured
         typing = false; message = nil; prefix = cleaned.isEmpty ? "" : cleaned + "\n"; listening = true
         task = Task { await recorder.start() }
     }
@@ -171,7 +173,7 @@ struct CaptureSheet: View {
             guard !final.isEmpty else { message = recorder.errorMessage ?? "没有听清，请再试一次。"; return }
             text = prefix + final
             guard store.updateDraft(text, reference: store.draft.text.isEmpty ? Date() : nil) else { message = "无法保存草稿，请复制原文备份。"; return }
-            if ai.isConfigured && recorder.errorMessage == nil { organize() }
+            if voiceUsesAI && ai.isConfigured && recorder.errorMessage == nil { organize() }
         }
     }
     private func organize() {

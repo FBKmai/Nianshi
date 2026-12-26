@@ -61,6 +61,7 @@ enum AIProposalDecoder {
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: Data(json.utf8)) else {
             throw AIError.invalidProposals
         }
+        guard envelope.proposals.count <= 48 else { throw AIError.invalidProposals }
         return try envelope.proposals.map { try $0.proposal(defaultTimeZone: timeZone) }
     }
 
@@ -80,7 +81,8 @@ enum AIProposalDecoder {
         let needsReview: Bool?
 
         func proposal(defaultTimeZone: TimeZone) throws -> Proposal {
-            guard !title.aiTrimmed.isEmpty else { throw AIError.invalidProposals }
+            guard !title.aiTrimmed.isEmpty, title.utf8.count <= 4096, (note?.utf8.count ?? 0) <= 65536,
+                  (subtasks?.count ?? 0) <= 128, (tags?.count ?? 0) <= 64 else { throw AIError.invalidProposals }
             var proposal = Proposal(kind: kind, title: title.aiTrimmed)
             proposal.note = note?.aiTrimmed ?? ""
             proposal.subtasks = (subtasks ?? []).map(\.aiTrimmed).filter { !$0.isEmpty }
