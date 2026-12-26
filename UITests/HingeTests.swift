@@ -1,0 +1,37 @@
+import XCTest
+
+final class HingeTests: XCTestCase {
+    @MainActor func testFoldUnfoldContinuity() throws {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        guard let hinge = device.hinge else { throw XCTSkip("Duo hinge not available in this runtime") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-UITest", "-sample", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        defer { device.orientation = .portrait; hinge.angle = 0 }
+        func capture(_ name: String) {
+            Thread.sleep(forTimeInterval: 2)
+            let frame = app.windows.firstMatch.frame
+            print("Screen: \(name) hinge=\(hinge.angle) bounds=\(frame)")
+            let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        XCTAssertTrue(app.buttons["tab-ideas"].waitForExistence(timeout: 12))
+        app.buttons["tab-ideas"].tap()
+        hinge.angle = .pi
+        capture("19-Unfolded")
+        device.orientation = .landscapeLeft
+        capture("20-DuoLandscape")
+        let edit = app.buttons["编辑"].firstMatch
+        if edit.waitForExistence(timeout: 4) {
+            edit.tap()
+            let title = app.descendants(matching: .any)["titleField"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 5)); title.tap(); title.typeText("Verify")
+            capture("21-EditInner")
+            device.orientation = .portrait; hinge.angle = 0
+            capture("22-EditOuter")
+            XCTAssertTrue(title.waitForExistence(timeout: 6)); XCTAssertTrue((title.value as? String)?.contains("Verify") == true)
+        } else {
+            hinge.angle = 0; capture("22-Refolded")
+        }
+    }
+}

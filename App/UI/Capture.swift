@@ -26,10 +26,12 @@ struct CaptureSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: typing ? 12 : 20) {
+                    if !typing {
                     Text(recorder.isRecording ? "正在听…" : (busy ? "正在整理…" : "说说你的想法"))
                         .font(.title.bold()).multilineTextAlignment(.center)
                     waves.accessibilityHidden(true)
+                    }
                     VStack(alignment: .leading, spacing: 8) {
                         TextField("例如：周五下班前交方案。还有一个点子，做一张可以听的旅行地图。", text: $text, axis: .vertical)
                             .lineLimit(5...16).focused($typing).disabled(inFlight).accessibilityIdentifier("captureText")
@@ -73,7 +75,12 @@ struct CaptureSheet: View {
                 }.padding(20).frame(maxWidth: 610).frame(maxWidth: .infinity)
             }.scrollDismissesKeyboard(.interactively).background(Ink.paper)
                 .navigationTitle("速记").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { close() } } }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { close() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if typing { Button("收起键盘") { typing = false }.accessibilityIdentifier("hideKeyboard") }
+                    }
+                }
                 .alert("清空这份草稿？", isPresented: $confirmClear) {
                     Button("清空", role: .destructive) { text = ""; store.updateDraft("") }
                     Button("取消", role: .cancel) {}
@@ -217,3 +224,4 @@ struct ReviewSheet: View {
         }
     }
 }
+

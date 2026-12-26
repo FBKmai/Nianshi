@@ -1,0 +1,46 @@
+{
+  "input": "明天下午三点，不对，改成四点之前把合同发给客户，提前半小时提醒我。另外我想到可以做一个自动整理猫咪照片的软件，还有下周五之前记得给车做保养。",
+  "timestamp": "2026-12-27T02:49:50+08:00",
+  "zone": "Asia/Shanghai",
+  "response": [
+    {
+      "kind": "task",
+      "title": "把合同发给客户",
+      "note": "明天下午四点之前发给客户",
+      "dueDate": "2026-12-28",
+      "dueTime": "16:00",
+      "timeZone": null,
+      "reminderMinutes": 30,
+      "secondReminderMinutes": null,
+      "subtasks": [],
+      "tags": [],
+      "needsReview": false
+    },
+    {
+      "kind": "idea",
+      "title": "做一个自动整理猫咪照片的软件",
+      "note": "",
+      "dueDate": null,
+      "dueTime": null,
+      "timeZone": null,
+      "reminderMinutes": null,
+      "secondReminderMinutes": null,
+      "subtasks": [],
+      "tags": [],
+      "needsReview": false
+    },
+    {
+      "kind": "task",
+      "title": "给车做保养",
+      "note": "下周五之前完成",
+      "dueDate": "2027-01-01",
+      "dueTime": null,
+      "timeZone": null,
+      "reminderMinutes": null,
+      "secondReminderMinutes": null,
+      "subtasks": [],
+      "tags": [],
+      "needsReview": false
+    }
+  ]
+}

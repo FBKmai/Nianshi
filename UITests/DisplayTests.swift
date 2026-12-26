@@ -61,6 +61,8 @@ final class DisplayTests: XCTestCase {
         let field = app.descendants(matching: .any)["captureText"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 6)); field.tap(); field.typeText("A pocket notebook for hikes")
         shot("17-Capture", app, dock: false)
+        app.buttons["hideKeyboard"].tap()
+        shot("23-CaptureActions", app, dock: false)
         app.swipeUp()
         let save = app.buttons["manual-idea"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 5)); save.tap()
@@ -100,3 +102,4 @@ final class DisplayTests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
     }
 }
+
