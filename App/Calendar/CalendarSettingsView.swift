@@ -57,7 +57,7 @@ struct CalendarSettingsView: View {
             } header: {
                 Text("默认日历提醒")
             } footer: {
-                Text("供新设置的条目使用，每个事件最多一个提醒。有时分的事件以开始时刻为准，全天事件以当天开始为准。更改此偏好不会修改已添加的事件。")
+                Text("此偏好用于新条目的第一条日历提醒。每个事件最多可设两条提醒，时间相同只保留一条。有时分的事件以开始时刻为准，全天事件以当天开始为准。更改默认值不会修改已有事件。")
             }
         }
         .navigationTitle("日历同步")
@@ -126,7 +126,7 @@ struct CalendarSettingsView: View {
     private func modeDetail(_ mode: CalendarSync.Mode) -> String {
         switch mode {
         case .off: return "念时不会读写日历，已添加的事件会保留。"
-        case .addOnly: return "念时只添加新事件，不会读取、更新或删除已添加的事件。要修改或删除，请打开系统日历。"
+        case .addOnly: return "念时只在添加新事件时写入提醒，不会读取、更新或删除已有事件。要修改事件或提醒，请打开系统日历。"
         case .full: return "需要完全访问权限。念时可添加事件，并更新或删除与念时条目关联的事件。"
         }
     }

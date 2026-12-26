@@ -69,9 +69,10 @@ struct AIProvider: Codable, Equatable, Identifiable, Sendable {
     var models: [String] = []
     var discoveredModels: [String] = []
     var defaultModel = ""
+    var backupModel: String? = nil
     var reasoning: AIReasoning = .automatic
 
-    var modelOptions: [String] { Self.uniqueModels(models + discoveredModels + [defaultModel]) }
+    var modelOptions: [String] { Self.uniqueModels(models + discoveredModels + [defaultModel, backupModel ?? ""]) }
 
     static func uniqueModels(_ input: [String]) -> [String] {
         var seen = Set<String>()
@@ -239,7 +240,8 @@ struct AIKeychain: AIKeyStore {
 enum AIError: LocalizedError, Equatable, Sendable {
     case noProvider, unknownProvider, missingName, missingModel, missingKey, invalidKey, keychain
     case invalidBaseURL, invalidPath, emptyText, invalidResponse, noOutput, invalidProposals, modelListIncomplete
-    case changed, transport, timeout, redirected, unauthorized, notFound, rateLimited, rejected, server, http
+    case emptyBreakdownTitle, invalidBreakdown
+    case changed, transport, transientTransport, timeout, redirected, unauthorized, notFound, rateLimited, rejected, server, transientServer, http
 
     var errorDescription: String? {
         switch self {
@@ -257,16 +259,25 @@ enum AIError: LocalizedError, Equatable, Sendable {
         case .noOutput: return "模型未返回完整文字，请重试或调整模型设置。"
         case .invalidProposals: return "模型未返回有效的条目数据，请重试。"
         case .modelListIncomplete: return "模型列表分页未能完成，已保留原列表。"
+        case .emptyBreakdownTitle: return "请先填写要拆解的事项标题。"
+        case .invalidBreakdown: return "模型未返回有效的实施步骤，请重试。"
         case .changed: return "供应商配置已更改，请重试。"
-        case .transport: return "无法连接供应商，请检查网络和接口设置。"
+        case .transport, .transientTransport: return "无法连接供应商，请检查网络和接口设置。"
         case .timeout: return "连接超时，请稍后重试。"
         case .redirected: return "接口返回了重定向。为保护密钥，请直接填写最终接口地址。"
         case .unauthorized: return "供应商拒绝鉴权，请检查密钥、鉴权方式和权限。"
         case .notFound: return "找不到接口或模型，请检查路径、协议和模型名。"
         case .rateLimited: return "请求达到供应商限制，请稍后重试。"
         case .rejected: return "供应商拒绝了请求，请检查模型名、协议和思考强度。"
-        case .server: return "供应商暂时无法处理请求，请稍后重试。"
+        case .server, .transientServer: return "供应商暂时无法处理请求，请稍后重试。"
         case .http: return "供应商请求失败，请检查接口设置。"
+        }
+    }
+
+    var allowsBackupModel: Bool {
+        switch self {
+        case .timeout, .rateLimited, .transientTransport, .transientServer: return true
+        default: return false
         }
     }
 

@@ -102,6 +102,8 @@ struct RecordRow: View {
             Button(action: select) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        if item.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange) }
+                        if item.priority != 0 { Image(systemName: item.priority == 2 ? "exclamationmark.2" : "exclamationmark").font(.caption.bold()).foregroundStyle(.red) }
                         if item.pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.orange) }
                         Text(item.title).strikethrough(item.isDone).font(.body.weight(.medium))
                             .foregroundStyle(item.isDone ? .secondary : .primary).fixedSize(horizontal: false, vertical: true)
@@ -130,7 +132,7 @@ struct RecordRow: View {
             .background(active ? Color.accentColor.opacity(0.12) : Ink.card, in: RoundedRectangle(cornerRadius: 18))
             .contextMenu {
                 Button(item.pinned ? "取消置顶" : "置顶", systemImage: "pin") { item.pinned.toggle(); store.persist() }
-                if item.kind == .idea { Button("转为待办", systemImage: "checklist") { item.rawKind = EntryKind.task.rawValue; store.persist() } }
+                RecordActions(item: item, close: {})
                 Button("移到回收站", systemImage: "trash", role: .destructive) { store.trash(item) }
             }
     }

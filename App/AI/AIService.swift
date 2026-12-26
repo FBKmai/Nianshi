@@ -45,10 +45,23 @@ final class AIService: ObservableObject {
         let revision = revisions[provider.id]
         let connection = try connection(for: provider)
         let zone = timeZone()
-        let output = try await client.generate(text, instructions: AIProposalDecoder.instructions(now: now, timeZone: zone),
-                                               via: connection)
-        try validateSnapshot(provider.id, revision: revision)
+        let output = try await generateWithBackup(
+            text, instructions: AIProposalDecoder.instructions(now: now, timeZone: zone),
+            via: connection, revision: revision)
         return try AIProposalDecoder.decode(output, timeZone: zone)
+    }
+
+    func breakDown(title: String, note: String) async throws -> [String] {
+        let title = title.aiTrimmed
+        guard !title.isEmpty else { throw AIError.emptyBreakdownTitle }
+        let provider = try activeProvider()
+        guard !provider.defaultModel.isEmpty else { throw AIError.missingModel }
+        let revision = revisions[provider.id]
+        let connection = try connection(for: provider)
+        let input = try AIBreakdown.input(title: title, note: note.aiTrimmed)
+        let output = try await generateWithBackup(input, instructions: AIBreakdown.instructions,
+                                                  via: connection, revision: revision)
+        return try AIBreakdown.decode(output)
     }
 
     func hasStoredKey(for provider: AIProvider) -> Bool {
@@ -72,6 +85,8 @@ final class AIService: ObservableObject {
         provider.modelsPath = provider.modelsPath.aiTrimmed
         provider.models = AIProvider.uniqueModels(provider.models)
         provider.defaultModel = provider.defaultModel.aiTrimmed
+        let backupModel = provider.backupModel?.aiTrimmed ?? ""
+        provider.backupModel = backupModel.isEmpty || backupModel == provider.defaultModel ? nil : backupModel
         guard !provider.name.isEmpty else { throw AIError.missingName }
         try AIEndpoint.validateOverride(provider.generationPath)
         try AIEndpoint.validateOverride(provider.modelsPath)
@@ -145,6 +160,26 @@ final class AIService: ObservableObject {
         _ = try await client.generate("请回复 OK。", instructions: "这是连接测试。只返回 OK。",
                                       via: connection(for: provider))
         try validateSnapshot(provider.id, revision: revision)
+    }
+
+    private func generateWithBackup(_ input: String, instructions: String, via connection: AIConnection,
+                                    revision: UUID?) async throws -> String {
+        let provider = connection.provider
+        let output: String
+        do {
+            output = try await client.generate(input, instructions: instructions, via: connection)
+        } catch let error as AIError where error.allowsBackupModel {
+            guard let model = provider.backupModel, !model.isEmpty, model != provider.defaultModel else { throw error }
+            // Do not replay after settings changed or the caller cancelled; reuse the exact origin and credential.
+            try validateSnapshot(provider.id, revision: revision)
+            var backup = provider
+            backup.defaultModel = model
+            let sameEndpoint = AIConnection(provider: backup, endpoint: connection.endpoint,
+                                            credential: connection.credential)
+            output = try await client.generate(input, instructions: instructions, via: sameEndpoint)
+        }
+        try validateSnapshot(provider.id, revision: revision)
+        return output
     }
 
     private func activeProvider() throws -> AIProvider {

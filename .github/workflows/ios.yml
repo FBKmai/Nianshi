@@ -32,11 +32,16 @@ jobs:
           udid=$(python3 Tools/simulator.py)
           echo "UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid" -b
+      - name: Compile app, extension and tests
+        run: |
+          set -eo pipefail
+          xcrun simctl io "$UDID" enumerate || true
+          xcodebuild build-for-testing -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build/Derived CODE_SIGNING_ALLOWED=NO | tee build/compile.log | grep -E 'warning:|error:|SUCCEEDED|FAILED'
       - name: Unit tests and display checks
         id: check
         run: |
           set -eo pipefail
-          xcodebuild test -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Tests.xcresult -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|Test Case|passed|failed|SUCCEEDED|FAILED|Screen:'
+          xcodebuild test-without-building -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Tests.xcresult -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|Test Case|passed|failed|SUCCEEDED|FAILED|Screen:'
       - name: Collect screenshots
         if: always() && steps.check.outcome != 'skipped'
         run: |
@@ -52,6 +57,7 @@ jobs:
             build/Screens
             build/summary.json
             build/test.log
+            build/compile.log
           retention-days: 10
       - name: Build unsigned device app
         run: |
@@ -69,4 +75,5 @@ jobs:
             build/Nianshi-unsigned.ipa
             build/SHA256.txt
           if-no-files-found: error
+
 

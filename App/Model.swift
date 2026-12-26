@@ -18,6 +18,8 @@ struct Proposal: Codable, Equatable, Identifiable, Sendable {
     var subtasks: [String] = []
     var tags: [String] = []
     var needsReview: Bool = false
+    var priority: Int = 0
+    var secondReminderMinutes: Int? = nil
 
     var cleanedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     func requiresConfirmation(at reference: Date) -> Bool {
@@ -58,6 +60,20 @@ enum Deadline {
     }
 }
 
+// A date without a clock is a civil day, not a fixed instant. Preserve its
+// Gregorian label through time-zone changes, including travel across midnight.
+enum CivilDay {
+    static func key(_ date: Date, zone: TimeZone = .current) -> Int {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = zone
+        return cal.component(.year, from: date) * 10000 + cal.component(.month, from: date) * 100 + cal.component(.day, from: date)
+    }
+    static func date(_ key: Int, zone: TimeZone = .current) -> Date? {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = zone
+        let parts = DateComponents(year: key / 10000, month: key / 100 % 100, day: key % 100, hour: 12)
+        return cal.date(from: parts).map { cal.startOfDay(for: $0) }
+    }
+}
+
 @Model final class Record {
     @Attribute(.unique) var id: UUID
     var created: Date
@@ -65,7 +81,17 @@ enum Deadline {
     var title: String
     var note: String
     var original: String
-    var due: Date?
+    private var instant: Date?
+    private var dayKey: Int?
+    var due: Date? {
+        if !hasTime, let dayKey { return CivilDay.date(dayKey) ?? instant }
+        return instant
+    }
+    var favorite: Bool = false
+    var archivedAt: Date?
+    var priority: Int = 0
+    var secondReminderMinutes: Int?
+    var sourceDate: Date?
     var hasTime: Bool
     var reminderMinutes: Int?
     var tags: [String]
@@ -82,7 +108,9 @@ enum Deadline {
     init(_ p: Proposal, source: String = "", link: Bool = false) {
         id = p.id; created = Date(); rawKind = p.kind.rawValue
         title = p.cleanedTitle; note = p.note; original = source
-        due = p.due; hasTime = p.due != nil && p.hasTime
+        instant = p.due; hasTime = p.due != nil && p.hasTime
+        dayKey = p.hasTime ? nil : p.due.map { CivilDay.key($0) }
+        priority = p.priority; secondReminderMinutes = p.secondReminderMinutes
         reminderMinutes = p.reminderMinutes; tags = p.tags; subtasks = p.subtasks
         checked = []; pinned = false; wantsCalendar = link && p.due != nil
         pendingSync = link && p.due != nil
@@ -91,14 +119,16 @@ enum Deadline {
     var kind: EntryKind { EntryKind(rawValue: rawKind) ?? .task }
     var isDone: Bool { completedAt != nil }
     var deadline: Date? { due.map { Deadline.at($0, timed: hasTime) } }
-    var shouldLink: Bool { wantsCalendar && due != nil && !isDone && deletedAt == nil }
+    var shouldLink: Bool { wantsCalendar && due != nil && !isDone && deletedAt == nil && archivedAt == nil }
     var proposal: Proposal {
         Proposal(id: id, kind: kind, title: title, note: note, due: due, hasTime: hasTime,
-                 reminderMinutes: reminderMinutes, subtasks: subtasks, tags: tags)
+                 reminderMinutes: reminderMinutes, subtasks: subtasks, tags: tags, priority: priority, secondReminderMinutes: secondReminderMinutes)
     }
     func apply(_ p: Proposal, link: Bool, checks: [Int]) {
         rawKind = p.kind.rawValue; title = p.cleanedTitle; note = p.note
-        due = p.due; hasTime = due != nil && p.hasTime
+        instant = p.due; hasTime = p.due != nil && p.hasTime
+        dayKey = p.hasTime ? nil : p.due.map { CivilDay.key($0) }
+        priority = p.priority; secondReminderMinutes = p.secondReminderMinutes
         wantsCalendar = link && due != nil
         reminderMinutes = p.reminderMinutes; tags = p.tags
         subtasks = p.subtasks; checked = checks.filter { p.subtasks.indices.contains($0) }

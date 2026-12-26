@@ -16,6 +16,10 @@ struct AISettingsView: View {
 
     private enum Operation: Equatable { case test, refresh }
 
+    init(service: AIService) {
+        _service = ObservedObject(wrappedValue: service)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -35,6 +39,13 @@ struct AISettingsView: View {
                         Text("默认模型：\(service.currentModel)")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let backup = service.configuration.activeProvider?.backupModel, !backup.isEmpty, backup != service.currentModel {
+                        Text("备用模型：\(backup)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             } header: {
@@ -54,6 +65,7 @@ struct AISettingsView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .accessibilityIdentifier("provider-" + provider.name)
                 }
                 Menu {
                     ForEach(AIPreset.allCases) { preset in
@@ -138,7 +150,12 @@ private struct AIProviderEditor: View {
 
     private var origin: String? { try? AIEndpoint(baseURL: draft.baseURL).origin }
     private var draftModels: [String] { AIProvider.uniqueModels(modelsText.components(separatedBy: .newlines)) }
-    private var modelChoices: [String] { AIProvider.uniqueModels(draftModels + draft.discoveredModels + [draft.defaultModel]) }
+    private var modelChoices: [String] {
+        AIProvider.uniqueModels(draftModels + draft.discoveredModels + [draft.defaultModel, draft.backupModel ?? ""])
+    }
+    private var backupSelection: Binding<String> {
+        Binding(get: { draft.backupModel ?? "" }, set: { draft.backupModel = $0.isEmpty ? nil : $0 })
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -156,17 +173,11 @@ private struct AIProviderEditor: View {
                         ForEach(AIAPI.allCases) { api in Text(api.label).tag(api) }
                     }
                     .pickerStyle(.menu)
-                    TextField("基础地址", text: $draft.baseURL, prompt: Text("https://example.com"))
+                    wrappedField("基础地址", text: $draft.baseURL, placeholder: "https://example.com")
                         .keyboardType(.URL)
                         .textContentType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("生成接口路径（可选）", text: $draft.generationPath, prompt: Text(draft.api.defaultRoute))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("模型列表路径（可选）", text: $draft.modelsPath, prompt: Text("models"))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    wrappedField("生成接口路径（可选）", text: $draft.generationPath, placeholder: draft.api.defaultRoute)
+                    wrappedField("模型列表路径（可选）", text: $draft.modelsPath, placeholder: "models")
                 } header: {
                     Text(existing ? "编辑供应商" : "添加供应商")
                 } footer: {
@@ -183,6 +194,7 @@ private struct AIProviderEditor: View {
                             Text("密钥仅发送给 \(origin)")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                             SecureField(originallyHadKey && origin == originalOrigin && !removeKey ? "输入新密钥以替换" : "输入密钥",
                                         text: $keyText)
                                 .textInputAutocapitalization(.never)
@@ -209,16 +221,11 @@ private struct AIProviderEditor: View {
                 }
 
                 Section {
-                    Picker("从列表选择默认模型", selection: Binding(get: { draft.defaultModel.aiTrimmed }, set: {
-                        draft.defaultModel = $0
-                    })) {
-                        Text("未设置").tag("")
-                        ForEach(modelChoices, id: \.self) { model in Text(model).tag(model) }
-                    }
-                    .pickerStyle(.menu)
-                    TextField("手填默认模型 ID", text: $draft.defaultModel)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    modelChooser("从列表选择主模型", selection: $draft.defaultModel, choices: modelChoices, empty: "未设置")
+                    wrappedField("手填主模型 ID", text: $draft.defaultModel, placeholder: "模型 ID")
+                    modelChooser("从列表选择备用模型", selection: backupSelection,
+                                 choices: modelChoices.filter { $0 != draft.defaultModel.aiTrimmed }, empty: "不使用备用模型")
+                    wrappedField("手填备用模型 ID（可选）", text: backupSelection, placeholder: "留空表示不启用")
                     VStack(alignment: .leading, spacing: 0) {
                         Text("手填模型列表（每行一个 ID）").font(.subheadline)
                         TextEditor(text: $modelsText)
@@ -234,7 +241,7 @@ private struct AIProviderEditor: View {
                 } header: {
                     Text("模型")
                 } footer: {
-                    Text("要获取在线模型列表，请保存并将此供应商选为当前供应商，再点「刷新模型列表」。若模型不支持指定的思考强度，请选「供应商默认」。")
+                    Text("要获取在线模型列表，请保存并将此供应商选为当前供应商，再点「刷新模型列表」。备用模型须与主模型不同；仅在生成暂时失败时使用，测试连接始终使用主模型。若模型不支持指定的思考强度，请选「供应商默认」。")
                 }
 
                 if existing {
@@ -260,6 +267,49 @@ private struct AIProviderEditor: View {
         } message: {
             Text(errorMessage ?? "")
         }
+    }
+
+    private func wrappedField(_ label: String, text: Binding<String>, placeholder: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.subheadline)
+            TextField(label, text: text, prompt: Text(verbatim: placeholder), axis: .vertical)
+                .lineLimit(1...)
+                .accessibilityIdentifier("ai-" + label)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+    }
+
+    private func modelChooser(_ label: String, selection: Binding<String>, choices: [String], empty: String) -> some View {
+        DisclosureGroup {
+            modelOption(empty, value: "", selection: selection)
+            ForEach(choices, id: \.self) { model in
+                modelOption(model, value: model, selection: selection)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label)
+                Text(verbatim: selection.wrappedValue.aiTrimmed.isEmpty ? empty : selection.wrappedValue)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func modelOption(_ label: String, value: String, selection: Binding<String>) -> some View {
+        let selected = selection.wrappedValue.aiTrimmed == value
+        return Button { selection.wrappedValue = value } label: {
+            HStack {
+                Text(verbatim: label)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func save() {

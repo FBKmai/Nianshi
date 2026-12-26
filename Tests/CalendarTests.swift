@@ -17,6 +17,7 @@ final class CalendarTests: XCTestCase {
         try await sync.setMode(.full)
         sync.defaultReminderMinutes = 0
         sync.defaultReminderMinutes = -1
+        sync.defaultReminderMinutes = 525_601
         XCTAssertTrue(sync.isEnabled)
         XCTAssertTrue(sync.canUpdate)
         XCTAssertEqual(CalendarSync(access: access, defaults: defaults).mode, .full)
@@ -74,18 +75,36 @@ final class CalendarTests: XCTestCase {
         try await sync.setMode(.addOnly)
         let id = UUID()
         let due = Date(timeIntervalSinceReferenceDate: 800_000_000)
-        let receipt = try await sync.upsert(id: id, eventID: nil, title: "原始", due: due, hasTime: true, reminderMinutes: 15)
+        let receipt = try await sync.upsert(
+            id: id, eventID: nil, title: "原始", due: due, hasTime: true,
+            reminderMinutes: 15, secondReminderMinutes: 0
+        )
         XCTAssertFalse(receipt.isEmpty)
         XCTAssertNil(try CalendarEventReceipt(receipt, for: id).identifiers)
         let relaunched = CalendarSync(access: access, defaults: defaults)
-        let repeated = try await relaunched.upsert(id: id, eventID: receipt, title: "不能更新", due: due, hasTime: false, reminderMinutes: nil)
+        let repeated = try await relaunched.upsert(
+            id: id, eventID: receipt, title: "不能更新", due: due, hasTime: false,
+            reminderMinutes: nil, secondReminderMinutes: 60
+        )
         XCTAssertEqual(repeated, receipt)
-        XCTAssertEqual(access.items.values.first?.title, "原始")
+        let original = try XCTUnwrap(access.items.values.first)
+        XCTAssertEqual(original.title, "原始")
+        XCTAssertEqual(original.alarms?.map(\.relativeOffset).sorted(), [-900, 0])
         XCTAssertEqual(access.saveCount, 1)
         await expect(.addOnlyCannotDelete) { try await relaunched.remove(id: id, eventID: receipt) }
         await expect(.invalidLink) {
             _ = try await relaunched.upsert(id: UUID(), eventID: receipt, title: "错绑", due: due, hasTime: true, reminderMinutes: nil)
         }
+        access.authorization = .fullAccess
+        relaunched.refreshAuthorization()
+        XCTAssertFalse(relaunched.canUpdate)
+        let repeatedWithFullPermission = try await relaunched.upsert(
+            id: id, eventID: receipt, title: "仍为仅添加", due: due, hasTime: false,
+            reminderMinutes: nil, secondReminderMinutes: 30
+        )
+        XCTAssertEqual(repeatedWithFullPermission, receipt)
+        XCTAssertEqual(original.alarms?.map(\.relativeOffset).sorted(), [-900, 0])
+        XCTAssertEqual(access.saveCount, 1)
         XCTAssertEqual(access.reads, 0)
         XCTAssertEqual(access.removed.count, 0)
     }
@@ -110,7 +129,9 @@ final class CalendarTests: XCTestCase {
         XCTAssertTrue(event.isAllDay)
         XCTAssertEqual(event.title, "改为全天")
         XCTAssertEqual(event.startDate, day.start)
-        XCTAssertEqual(event.endDate, day.end)
+        let end = try XCTUnwrap(event.endDate)
+        XCTAssertEqual(end, day.end.addingTimeInterval(-1))
+        XCTAssertTrue(Calendar.current.isDate(end, inSameDayAs: day.start))
         XCTAssertEqual(event.alarms?.count, 1)
         XCTAssertEqual(event.alarms?.first?.relativeOffset, -45 * 60)
         XCTAssertEqual(access.items.count, 1)
@@ -120,6 +141,98 @@ final class CalendarTests: XCTestCase {
         try await sync.remove(id: id, eventID: withoutAlarm)
         XCTAssertEqual(access.removed.map(ObjectIdentifier.init), [ObjectIdentifier(event)])
         XCTAssertTrue(access.items.isEmpty)
+    }
+
+    @MainActor
+    func testFullUpsertStoresTwoRemindersDeduplicatesAndReplacesExistingAlarms() async throws {
+        let (sync, access, _) = fixture(authorization: .fullAccess)
+        try await sync.setMode(.full)
+        let id = UUID()
+        let due = Date()
+        let receipt = try await sync.upsert(
+            id: id, eventID: nil, title: "两条提醒", due: due, hasTime: true,
+            reminderMinutes: 0, secondReminderMinutes: 525_600
+        )
+        let event = try XCTUnwrap(access.items.values.first)
+        XCTAssertEqual(event.alarms?.map(\.relativeOffset).sorted(), [-31_536_000, 0])
+
+        let deduplicated = try await sync.upsert(
+            id: id, eventID: receipt, title: "重复准时", due: due, hasTime: true,
+            reminderMinutes: 0, secondReminderMinutes: 0
+        )
+        XCTAssertEqual(event.alarms?.map(\.relativeOffset), [0])
+
+        let secondOnly = try await sync.upsert(
+            id: id, eventID: deduplicated, title: "仅第二条提醒", due: due, hasTime: true,
+            reminderMinutes: nil, secondReminderMinutes: 5
+        )
+        XCTAssertEqual(event.alarms?.map(\.relativeOffset), [-300])
+
+        _ = try await sync.upsert(
+            id: id, eventID: secondOnly, title: "无提醒", due: due, hasTime: true,
+            reminderMinutes: nil, secondReminderMinutes: nil
+        )
+        XCTAssertTrue(event.alarms?.isEmpty ?? true)
+        XCTAssertEqual(access.items.count, 1)
+    }
+
+    @MainActor
+    func testBothReminderSlotsRejectOutOfRangeValuesBeforeReadingOrSaving() async throws {
+        for mode in [CalendarSync.Mode.full, .addOnly] {
+            let (sync, access, _) = fixture(authorization: mode == .full ? .fullAccess : .writeOnly)
+            try await sync.setMode(mode)
+            for minutes in [-1, 525_601] {
+                await expect(.invalidReminder) {
+                    _ = try await sync.upsert(
+                        id: UUID(), eventID: nil, title: "第一条提醒无效", due: Date(), hasTime: true,
+                        reminderMinutes: minutes, secondReminderMinutes: 0
+                    )
+                }
+                await expect(.invalidReminder) {
+                    _ = try await sync.upsert(
+                        id: UUID(), eventID: nil, title: "第二条提醒无效", due: Date(), hasTime: false,
+                        reminderMinutes: 0, secondReminderMinutes: minutes
+                    )
+                }
+            }
+            XCTAssertEqual(access.reads, 0)
+            XCTAssertEqual(access.saveCount, 0)
+        }
+    }
+
+    @MainActor
+    func testDowngradedFullAccessDoesNotWriteUntilAddOnlyIsSelectedAndKeepsReceiptIdempotent() async throws {
+        let (sync, access, _) = fixture(authorization: .fullAccess)
+        try await sync.setMode(.full)
+        let id = UUID()
+        let due = Date()
+        let receipt = try await sync.upsert(
+            id: id, eventID: nil, title: "原始", due: due, hasTime: true,
+            reminderMinutes: 15, secondReminderMinutes: 0
+        )
+        let readsBeforeDowngrade = access.reads
+        access.authorization = .writeOnly
+        sync.refreshAuthorization()
+        XCTAssertFalse(sync.isEnabled)
+        XCTAssertFalse(sync.canUpdate)
+        await expect(.fullAccessRequired) {
+            _ = try await sync.upsert(
+                id: id, eventID: receipt, title: "不能更新", due: due, hasTime: true,
+                reminderMinutes: 15, secondReminderMinutes: 30
+            )
+        }
+
+        try await sync.setMode(.addOnly)
+        let repeated = try await sync.upsert(
+            id: id, eventID: receipt, title: "仍不能更新", due: due, hasTime: true,
+            reminderMinutes: 15, secondReminderMinutes: 30
+        )
+        XCTAssertTrue(sync.isEnabled)
+        XCTAssertFalse(sync.canUpdate)
+        XCTAssertEqual(repeated, receipt)
+        XCTAssertEqual(access.reads, readsBeforeDowngrade)
+        XCTAssertEqual(access.saveCount, 1)
+        XCTAssertEqual(access.items.values.first?.alarms?.map(\.relativeOffset).sorted(), [-900, 0])
     }
 
     @MainActor
@@ -142,13 +255,21 @@ final class CalendarTests: XCTestCase {
         try await sync.setMode(.addOnly)
         let id = UUID()
         let due = Date()
-        let receipt = try await sync.upsert(id: id, eventID: nil, title: "最初", due: due, hasTime: false, reminderMinutes: nil)
+        let receipt = try await sync.upsert(
+            id: id, eventID: nil, title: "最初", due: due, hasTime: false, reminderMinutes: 10
+        )
         access.nextAuthorization = .fullAccess
         try await sync.setMode(.full)
-        let updated = try await sync.upsert(id: id, eventID: receipt, title: "升级后", due: due, hasTime: false, reminderMinutes: nil)
+        XCTAssertEqual(access.requests, [.full])
+        let updated = try await sync.upsert(
+            id: id, eventID: receipt, title: "升级后", due: due, hasTime: false,
+            reminderMinutes: 0, secondReminderMinutes: 15
+        )
         XCTAssertTrue(sync.canUpdate)
         XCTAssertEqual(access.items.count, 1)
+        XCTAssertEqual(access.saveCount, 2)
         XCTAssertEqual(access.items.values.first?.title, "升级后")
+        XCTAssertEqual(access.items.values.first?.alarms?.map(\.relativeOffset).sorted(), [-900, 0])
         XCTAssertNotNil(try CalendarEventReceipt(updated, for: id).identifiers?.event)
     }
 
@@ -229,14 +350,11 @@ final class CalendarTests: XCTestCase {
     }
 
     @MainActor
-    func testNegativeReminderAndMissingDefaultCalendarDoNotSave() async throws {
+    func testMissingDefaultCalendarDoesNotSave() async throws {
         let (sync, access, _) = fixture(authorization: .fullAccess)
         try await sync.setMode(.full)
         let id = UUID()
         let due = Date()
-        await expect(.invalidReminder) {
-            _ = try await sync.upsert(id: id, eventID: nil, title: "无效提醒", due: due, hasTime: true, reminderMinutes: -5)
-        }
         access.hasDefaultCalendar = false
         await expect(.noDefaultCalendar) {
             _ = try await sync.upsert(id: id, eventID: nil, title: "没有默认日历", due: due, hasTime: true, reminderMinutes: nil)
@@ -244,16 +362,42 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(access.saveCount, 0)
     }
 
-    func testAllDayUsesLocalMidnightBoundariesAcrossDaylightSavingChanges() throws {
+    @MainActor
+    func testNewAllDayEventDoesNotSpillIntoTheNextYear() async throws {
+        let (sync, access, _) = fixture(authorization: .writeOnly)
+        try await sync.setMode(.addOnly)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let due = try XCTUnwrap(calendar.date(from: DateComponents(
+            year: 2026, month: 12, day: 31, hour: 23, minute: 59, second: 59
+        )))
+        let nextMidnight = try XCTUnwrap(calendar.date(from: DateComponents(year: 2027, month: 1, day: 1)))
+
+        _ = try await sync.upsert(
+            id: UUID(), eventID: nil, title: "跨年边界", due: due, hasTime: false, reminderMinutes: nil
+        )
+
+        let event = try XCTUnwrap(access.items.values.first)
+        let start = try XCTUnwrap(event.startDate)
+        let end = try XCTUnwrap(event.endDate)
+        XCTAssertTrue(event.isAllDay)
+        XCTAssertEqual(start, calendar.startOfDay(for: due))
+        XCTAssertEqual(end, nextMidnight.addingTimeInterval(-1))
+        XCTAssertTrue(calendar.isDate(end, inSameDayAs: start))
+        XCTAssertLessThan(end, nextMidnight)
+    }
+
+    func testAllDayStopsBeforeNextLocalMidnightAcrossDaylightSavingChanges() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         for (month, day, hours) in [(3, 9, 23), (11, 2, 25)] {
             let noon = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: month, day: day, hour: 12)))
             let interval = try CalendarEventTiming.interval(for: noon, hasTime: false, calendar: calendar)
             XCTAssertEqual(interval.start, calendar.startOfDay(for: noon))
-            XCTAssertEqual(calendar.component(.hour, from: interval.end), 0)
-            XCTAssertEqual(calendar.component(.day, from: interval.end), day + 1)
-            XCTAssertEqual(interval.duration, Double(hours * 60 * 60))
+            let nextMidnight = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: month, day: day + 1)))
+            XCTAssertTrue(calendar.isDate(interval.end, inSameDayAs: noon))
+            XCTAssertEqual(interval.end, nextMidnight.addingTimeInterval(-1))
+            XCTAssertEqual(interval.duration, Double(hours * 60 * 60 - 1))
         }
     }
 

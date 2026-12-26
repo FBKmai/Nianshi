@@ -4,6 +4,36 @@ import Foundation
 import Speech
 import UIKit
 
+// Keep the permission, capture and timer boundaries injectable; the tests run the real recorder.
+typealias VoiceAction = @MainActor @Sendable () -> Void
+typealias VoiceReceiver = @MainActor @Sendable (VoiceEvent) -> Void
+
+@MainActor
+protocol VoiceCapture: AnyObject, Sendable {
+    var onDevice: Bool { get }
+    var inputIsValid: Bool { get }
+    func start(receive: @escaping VoiceReceiver) throws
+    func stopMicrophone(endAudio: Bool)
+    func close(cancelRecognition: Bool)
+}
+
+nonisolated enum VoicePermission: Equatable, Sendable {
+    case authorized, denied, restricted
+}
+
+nonisolated enum VoiceStartFailure: Error {
+    case background, recognizerUnavailable, microphoneInUse, noAudioInput
+
+    var message: String {
+        switch self {
+        case .background: return "请回到念时后再开始录音。"
+        case .recognizerUnavailable: return "普通话语音识别暂不可用，请稍后重试。"
+        case .microphoneInUse: return "已有一条语音速记正在录音，请先结束。"
+        case .noAudioInput: return "当前没有可用的麦克风输入，请检查蓝牙或其他音频设备。"
+        }
+    }
+}
+
 @MainActor
 final class VoiceRecorder: ObservableObject {
     @Published var transcript = ""
@@ -12,187 +42,271 @@ final class VoiceRecorder: ObservableObject {
     @Published var errorMessage: String?
     @Published var level: Double = 0
 
-    private var runID: UUID?
-    private var run: VoiceRun?
-    private var finishWaiters: [CheckedContinuation<String, Never>] = []
+    struct Environment {
+        var requestMicrophone: @MainActor () async -> Bool
+        var requestSpeech: @MainActor () async -> VoicePermission
+        var makeCapture: @MainActor (UUID) throws -> any VoiceCapture
+        // Returns a cancellation action. Scheduled actions never run inline.
+        var schedule: @MainActor (Duration, @escaping VoiceAction) -> VoiceAction
+    }
 
-    init() {}
+    @MainActor
+    private final class Take {
+        enum Phase: Equatable { case authorizing, capturing, draining }
 
-    deinit {
-        if let run {
-            DispatchQueue.main.async { run.close() }
+        let id = UUID()
+        var phase = Phase.authorizing
+        var capture: (any VoiceCapture)?
+        var words: VoiceWords?
+        var hasFrames = false
+        var timer: VoiceAction?
+        var waiters: [CheckedContinuation<String, Never>] = []
+
+        func cancelTimer() {
+            let cancel = timer
+            timer = nil
+            cancel?()
+        }
+
+        func close(cancelRecognition: Bool, text: String) {
+            cancelTimer()
+            let capture = capture
+            self.capture = nil
+            let waiters = waiters
+            self.waiters.removeAll()
+            capture?.close(cancelRecognition: cancelRecognition)
+            for waiter in waiters { waiter.resume(returning: text) }
         }
     }
 
+    private let environment: Environment
+    private var take: Take?
+
+    convenience init() { self.init(environment: Self.systemEnvironment) }
+
+    init(environment: Environment) { self.environment = environment }
+
+    deinit {
+        if let take { DispatchQueue.main.async { take.close(cancelRecognition: true, text: "") } }
+    }
+
     func start() async {
-        guard runID == nil, !Task.isCancelled else { return }
-        let id = UUID()
-        runID = id
+        guard take == nil, !Task.isCancelled else { return }
+        let active = Take()
+        let id = active.id
+        take = active
         transcript = ""
         errorMessage = nil
         level = 0
         isStarting = true
 
-        let microphoneOK = await AVAudioApplication.requestRecordPermission()
-        guard canContinueStarting(id) else { return }
+        await withTaskCancellationHandler {
+            await authorizeAndStart(active)
+        } onCancel: { [weak self] in
+            // A system permission prompt cannot be dismissed by task cancellation.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let pending = self.take, pending.id == id,
+                      pending.phase == .authorizing else { return }
+                self.complete(pending)
+            }
+        }
+    }
+
+    private func authorizeAndStart(_ active: Take) async {
+        guard canContinueStarting(active) else { return }
+        let microphoneOK = await environment.requestMicrophone()
+        guard canContinueStarting(active) else { return }
         guard microphoneOK else {
-            complete(error: "没有麦克风权限。请在「设置」中允许念时使用麦克风。")
+            complete(active, error: "没有麦克风权限。请在「设置」中允许念时使用麦克风。")
             return
         }
 
-        let speechAuthorization = await Self.requestSpeechAuthorization()
-        guard canContinueStarting(id) else { return }
-        guard speechAuthorization == .authorized else {
-            complete(error: speechAuthorization == .restricted
+        let speech = await environment.requestSpeech()
+        guard canContinueStarting(active) else { return }
+        guard speech == .authorized else {
+            complete(active, error: speech == .restricted
                 ? "这台设备限制了语音识别。"
                 : "没有语音识别权限。请在「设置」中允许念时使用语音识别。")
             return
         }
-        guard UIApplication.shared.applicationState != .background else {
-            complete(error: "请回到念时后再开始录音。")
-            return
-        }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
-              recognizer.isAvailable else {
-            complete(error: "普通话语音识别暂不可用，请稍后重试。")
-            return
-        }
-        guard VoiceRun.audioOwner == nil else {
-            complete(error: "已有一条语音速记正在录音，请先结束。")
-            return
-        }
 
-        let active = VoiceRun(id: id, recognizer: recognizer)
-        run = active
         do {
-            try active.start { [weak self] event in self?.receive(event, id: id) }
+            let capture = try environment.makeCapture(active.id)
+            active.capture = capture
+            active.words = VoiceWords(onDevice: capture.onDevice)
+            active.phase = .capturing
+            let id = active.id
+            try capture.start { [weak self] event in self?.receive(event, id: id) }
+            guard take === active, active.phase == .capturing else { return }
+            guard !Task.isCancelled else { complete(active); return }
             isStarting = false
             isRecording = true
-            active.watchdog = Task { @MainActor [weak self, weak active] in
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                guard let self, let active, self.run === active, !active.hasSamples else { return }
-                self.beginDrain(reason: "没有收到麦克风声音，请检查音频输入设备。")
+            if !active.hasFrames {
+                active.timer = environment.schedule(.seconds(3)) { [weak self] in
+                    guard let self, let active = self.take, active.id == id,
+                          active.phase == .capturing, !active.hasFrames else { return }
+                    self.beginDrain(active, reason: "没有收到麦克风音频，请检查音频输入设备。")
+                }
             }
         } catch {
-            complete(error: error is VoiceRun.NoAudioInput
-                ? "当前没有可用的麦克风输入，请检查蓝牙或其他音频设备。"
-                : "无法开始录音，请检查麦克风是否被占用后重试。")
+            complete(active, error: (error as? VoiceStartFailure)?.message
+                ?? "无法开始录音，请检查麦克风是否被占用后重试。")
         }
     }
 
     /// Stops microphone capture immediately, then waits for the final recognition result or a bounded fallback.
     func finish() async -> String {
-        guard run != nil else {
-            if runID != nil { complete() } // Invalidate an outstanding permission request.
-            return transcript
+        guard let active = take else { return transcript }
+        guard active.phase != .authorizing else {
+            // Invalidate, but don't wait for a pending permission request.
+            let text = transcript
+            complete(active)
+            return text
         }
         return await withCheckedContinuation { continuation in
-            finishWaiters.append(continuation)
-            beginDrain()
+            active.waiters.append(continuation)
+            beginDrain(active)
         }
     }
 
-    /// Discards this take. Use finish() to keep it, including after a system interruption.
+    /// Discards this take, including the result of any concurrent finish().
     func cancel() {
-        transcript = ""
-        errorMessage = nil
-        complete()
-    }
-
-    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
-        let current = SFSpeechRecognizer.authorizationStatus()
-        guard current == .notDetermined else { return current }
-        return await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+        if let active = take {
+            complete(active, discard: true)
+        } else {
+            if !transcript.isEmpty { transcript = "" }
+            if errorMessage != nil { errorMessage = nil }
         }
     }
 
-    private func canContinueStarting(_ id: UUID) -> Bool {
-        guard runID == id else { return false }
+    private func canContinueStarting(_ active: Take) -> Bool {
+        guard take === active else { return false }
         if Task.isCancelled {
-            complete()
+            complete(active)
             return false
         }
         return true
     }
 
     private func receive(_ event: VoiceEvent, id: UUID) {
-        guard let active = run, active.id == id else { return }
+        guard let active = take, active.id == id else { return }
         switch event {
         case let .recognition(update, failed):
-            if let update {
-                let merged = active.words.accept(update)
-                if transcript != merged { transcript = merged }
-                if update.isFinal {
-                    complete(cancelRecognition: false)
-                    return
-                }
+            if let update, let merged = active.words?.accept(update), transcript != merged {
+                transcript = merged
             }
             if failed {
-                complete(error: transcript.isEmpty
+                complete(active, error: transcript.isEmpty
                     ? "没能识别到语音，请检查麦克风或网络后重试。"
                     : "语音识别提前结束，已保留识别出的文字。")
+            } else if update?.isFinal == true {
+                complete(active, cancelRecognition: false)
             }
         case let .meter(value):
-            guard !active.isDraining else { return }
-            if !active.hasSamples {
-                active.hasSamples = true
-                active.watchdog?.cancel()
-                active.watchdog = nil
+            guard active.phase == .capturing else { return }
+            if !active.hasFrames {
+                active.hasFrames = true // A zero-level buffer is silence, not a missing input.
+                active.cancelTimer()
             }
-            let smoothed = level + (value - level) * (value > level ? 0.6 : 0.3)
-            level = smoothed.isFinite ? max(0, min(1, smoothed)) : 0
+            if value.isFinite {
+                let target = max(0, min(1, value))
+                let previous = level.isFinite ? max(0, min(1, level)) : 0
+                level = previous + (target - previous) * (target > previous ? 0.6 : 0.3)
+            }
         case .interrupted:
-            beginDrain(reason: "录音被系统中断。")
+            beginDrain(active, reason: "录音被系统中断。")
         case .routeChanged, .configurationChanged:
-            // Ignore delayed notifications from configuring our own session.
-            if !active.engine.isRunning || active.inputRoute != VoiceRun.InputRoute.current {
-                beginDrain(reason: "麦克风输入已变化，录音已停止。")
+            // Ignore notifications from our own activation if the input is still valid.
+            if active.phase == .capturing, active.capture?.inputIsValid == false {
+                beginDrain(active, reason: "麦克风输入已变化，录音已停止。")
             }
         case .formatChanged:
-            beginDrain(reason: "麦克风音频格式已变化，录音已停止。")
+            beginDrain(active, reason: "麦克风音频格式已变化，录音已停止。")
         case .mediaServicesChanged:
-            beginDrain(reason: "系统音频服务已中断。")
+            beginDrain(active, reason: "系统音频服务已中断。")
         case .backgrounded:
-            beginDrain(reason: "念时进入后台，录音已停止。")
+            beginDrain(active, reason: "念时进入后台，录音已停止。")
         }
     }
 
-    private func beginDrain(reason: String? = nil) {
-        guard let active = run, !active.isDraining else { return }
-        active.isDraining = true
-        active.stopMicrophone(endAudio: true)
-        isRecording = false
-        level = 0
+    private func beginDrain(_ active: Take, reason: String? = nil) {
+        guard take === active, active.phase == .capturing else { return }
+        active.phase = .draining
+        active.cancelTimer()
         if let reason { errorMessage = reason }
-        active.watchdog = Task { @MainActor [weak self, weak active] in
-            do { try await Task.sleep(for: .seconds(6)) } catch { return }
-            guard let self, let active, self.run === active else { return }
-            self.complete(error: self.transcript.isEmpty
+        active.capture?.stopMicrophone(endAudio: true)
+        // The backend may have delivered a terminal event while signaling EOF.
+        guard take === active else { return }
+        if isStarting { isStarting = false }
+        if isRecording { isRecording = false }
+        if level != 0 { level = 0 }
+        let id = active.id
+        active.timer = environment.schedule(.seconds(6)) { [weak self] in
+            guard let self, let active = self.take, active.id == id, active.phase == .draining else { return }
+            self.complete(active, error: self.transcript.isEmpty
                 ? "等待语音识别超时，请重试。"
                 : "等待最终识别结果超时，已保留已有文字。")
         }
     }
 
-    private func complete(error: String? = nil, cancelRecognition: Bool = true) {
-        run?.close(cancelRecognition: cancelRecognition)
-        run = nil
-        runID = nil
-        isStarting = false
-        isRecording = false
-        level = 0
-        if errorMessage == nil, let error { errorMessage = error }
-        let result = transcript
-        let waiters = finishWaiters
-        finishWaiters.removeAll()
-        for waiter in waiters { waiter.resume(returning: result) }
+    private func complete(_ active: Take, error: String? = nil, cancelRecognition: Bool = true, discard: Bool = false) {
+        guard take === active else { return }
+        let result = discard ? "" : transcript
+        take = nil // Ignore late callbacks, including callbacks triggered by closing the backend.
+        active.close(cancelRecognition: cancelRecognition, text: result)
+        if discard {
+            if !transcript.isEmpty { transcript = "" }
+            if errorMessage != nil { errorMessage = nil }
+        } else if errorMessage == nil, let error {
+            errorMessage = error
+        }
+        if isStarting { isStarting = false }
+        if isRecording { isRecording = false }
+        if level != 0 { level = 0 }
+    }
+
+    private static var systemEnvironment: Environment {
+        Environment(
+            requestMicrophone: { await AVAudioApplication.requestRecordPermission() },
+            requestSpeech: { await requestSpeechAuthorization() },
+            makeCapture: { id in
+                guard UIApplication.shared.applicationState != .background else { throw VoiceStartFailure.background }
+                guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
+                      recognizer.isAvailable else { throw VoiceStartFailure.recognizerUnavailable }
+                guard VoiceRun.audioOwner == nil else { throw VoiceStartFailure.microphoneInUse }
+                return VoiceRun(id: id, recognizer: recognizer)
+            },
+            schedule: { delay, action in
+                let task = Task { @MainActor in
+                    do { try await Task.sleep(for: delay) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    action()
+                }
+                return { task.cancel() }
+            }
+        )
+    }
+
+    nonisolated private static func requestSpeechAuthorization() async -> VoicePermission {
+        let current = SFSpeechRecognizer.authorizationStatus()
+        let status: SFSpeechRecognizerAuthorizationStatus
+        if current == .notDetermined {
+            status = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+            }
+        } else {
+            status = current
+        }
+        switch status {
+        case .authorized: return .authorized
+        case .restricted: return .restricted
+        default: return .denied
+        }
     }
 }
 
 @MainActor
-private final class VoiceRun {
-    struct NoAudioInput: Error {}
-
+private final class VoiceRun: VoiceCapture {
     struct InputRoute: Equatable {
         let ports: [String]
         let sampleRate: Double
@@ -210,18 +324,15 @@ private final class VoiceRun {
         }
     }
 
-    typealias Receiver = @MainActor @Sendable (VoiceEvent) -> Void
     static var audioOwner: UUID?
 
     let id: UUID
     let engine = AVAudioEngine()
     let request = SFSpeechAudioBufferRecognitionRequest()
     let recognizer: SFSpeechRecognizer
-    var words: VoiceWords
-    var isDraining = false
-    var hasSamples = false
-    var watchdog: Task<Void, Never>?
-    private(set) var inputRoute: InputRoute?
+    var onDevice: Bool { request.requiresOnDeviceRecognition }
+    var inputIsValid: Bool { engine.isRunning && inputRoute == InputRoute.current }
+    private var inputRoute: InputRoute?
     private var task: SFSpeechRecognitionTask?
     private var tap: VoiceTap?
     private var tappedNode: AVAudioInputNode?
@@ -235,21 +346,17 @@ private final class VoiceRun {
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
         request.taskHint = .dictation
-        words = VoiceWords(onDevice: local)
     }
 
-    func start(receive: @escaping Receiver) throws {
+    func start(receive: @escaping VoiceReceiver) throws {
         let audio = AVAudioSession.sharedInstance()
-        let bluetooth: AVAudioSession.CategoryOptions
-        if #available(iOS 26.0, *) { bluetooth = .allowBluetoothHFP }
-        else { bluetooth = .allowBluetooth }
-        try audio.setCategory(.record, mode: .default, options: bluetooth)
+        try audio.setCategory(.record, mode: .default, options: .allowBluetoothHFP)
         try audio.setActive(true)
         Self.audioOwner = id
 
         let route = InputRoute.current
         guard !route.ports.isEmpty, route.sampleRate.isFinite, route.sampleRate > 0, route.channels > 0 else {
-            throw NoAudioInput()
+            throw VoiceStartFailure.noAudioInput
         }
         inputRoute = route
         let node = engine.inputNode
@@ -257,7 +364,7 @@ private final class VoiceRun {
         let stream = node.outputFormat(forBus: 0)
         guard hardware.sampleRate.isFinite, hardware.sampleRate > 0, hardware.channelCount > 0,
               stream.sampleRate.isFinite, stream.sampleRate > 0, stream.channelCount > 0 else {
-            throw NoAudioInput()
+            throw VoiceStartFailure.noAudioInput
         }
 
         observers = [
@@ -277,15 +384,13 @@ private final class VoiceRun {
         let tap = VoiceTap(request: request, format: stream, receive: receive)
         self.tap = tap
         // Do not impose a sample rate, mono layout, or stale hardware format on a Bluetooth input node.
-        guard route == InputRoute.current else { throw NoAudioInput() }
+        guard route == InputRoute.current else { throw VoiceStartFailure.noAudioInput }
         node.installTap(onBus: 0, bufferSize: 1024, format: nil, block: tap.callback())
         tappedNode = node
         try engine.start()
     }
 
-    func stopMicrophone(endAudio: Bool = false) {
-        watchdog?.cancel()
-        watchdog = nil
+    func stopMicrophone(endAudio: Bool) {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         tap?.seal()
@@ -303,14 +408,14 @@ private final class VoiceRun {
         }
     }
 
-    func close(cancelRecognition: Bool = true) {
-        stopMicrophone()
+    func close(cancelRecognition: Bool) {
+        stopMicrophone(endAudio: false)
         if cancelRecognition { task?.cancel() }
         task = nil
     }
 
     // Framework callbacks can arrive off the main actor. Snapshot their inputs before hopping to it.
-    nonisolated private static func recognitionHandler(_ receive: @escaping Receiver)
+    nonisolated private static func recognitionHandler(_ receive: @escaping VoiceReceiver)
         -> (SFSpeechRecognitionResult?, Error?) -> Void {
         { result, error in
             let update = result.map(VoiceUpdate.init)
@@ -322,7 +427,7 @@ private final class VoiceRun {
     nonisolated private static func observe(
         _ name: Notification.Name,
         object: AnyObject? = nil,
-        receive: @escaping Receiver,
+        receive: @escaping VoiceReceiver,
         event: @escaping @Sendable (Notification) -> VoiceEvent?
     ) -> NSObjectProtocol {
         NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { notification in
@@ -332,7 +437,7 @@ private final class VoiceRun {
     }
 }
 
-nonisolated private enum VoiceEvent: Sendable {
+nonisolated enum VoiceEvent: Sendable {
     case recognition(VoiceUpdate?, failed: Bool)
     case meter(Double)
     case interrupted, routeChanged, configurationChanged, formatChanged, mediaServicesChanged, backgrounded
@@ -344,12 +449,12 @@ nonisolated private final class VoiceTap: @unchecked Sendable {
     private let channels: AVAudioChannelCount
     private let pcmFormat: AVAudioCommonFormat
     private let interleaved: Bool
-    private let receive: VoiceRun.Receiver
+    private let receive: VoiceReceiver
     private let lock = NSLock()
     private var accepting = true
     private var lastMeter: TimeInterval = -.infinity
 
-    init(request: SFSpeechAudioBufferRecognitionRequest, format: AVAudioFormat, receive: @escaping VoiceRun.Receiver) {
+    init(request: SFSpeechAudioBufferRecognitionRequest, format: AVAudioFormat, receive: @escaping VoiceReceiver) {
         self.request = request
         sampleRate = format.sampleRate
         channels = format.channelCount
@@ -410,24 +515,30 @@ nonisolated private final class VoiceTap: @unchecked Sendable {
     }
 }
 
-nonisolated private struct VoiceUpdate: Sendable {
+nonisolated struct VoiceUpdate: Sendable {
     let text: String
     let isFinal: Bool
     let time: TimeInterval
     let range: ClosedRange<TimeInterval>?
 
+    init(text: String, isFinal: Bool, time: TimeInterval, range: ClosedRange<TimeInterval>? = nil) {
+        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isFinal = isFinal
+        self.time = time
+        self.range = range
+    }
+
     init(_ result: SFSpeechRecognitionResult) {
         let transcription = result.bestTranscription
-        text = transcription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-        isFinal = result.isFinal
-        time = ProcessInfo.processInfo.systemUptime
-        if let first = transcription.segments.first, let last = transcription.segments.last,
-           first.timestamp.isFinite, last.timestamp.isFinite, last.duration.isFinite,
-           last.duration > 0, first.timestamp <= last.timestamp + last.duration {
-            range = first.timestamp...(last.timestamp + last.duration)
-        } else {
-            range = nil
+        var range: ClosedRange<TimeInterval>? = nil
+        if let first = transcription.segments.first, let last = transcription.segments.last {
+            let end = last.timestamp + last.duration
+            if first.timestamp.isFinite, end.isFinite, last.duration > 0, first.timestamp <= end {
+                range = first.timestamp...end
+            }
         }
+        self.init(text: transcription.formattedString, isFinal: result.isFinal,
+                  time: ProcessInfo.processInfo.systemUptime, range: range)
     }
 }
 
@@ -435,33 +546,50 @@ nonisolated private struct VoiceWords {
     let onDevice: Bool
     private var committed = ""
     private var last: VoiceUpdate?
+    private var committedStart: TimeInterval?
     private var lastEdit: TimeInterval = 0
 
     init(onDevice: Bool) { self.onDevice = onDevice }
 
     mutating func accept(_ update: VoiceUpdate) -> String {
         guard !update.text.isEmpty else { return merged }
-        let incoming = Self.key(update.text)
-        let prefix = Self.key(committed)
-        if !prefix.isEmpty, incoming.hasPrefix(prefix) {
-            // A cumulative result supersedes the chunks we had preserved separately.
-            committed = ""
-        } else if let last, last.text != update.text {
+        if let last {
+            let incoming = Self.key(update.text)
             let previous = Self.key(last.text)
-            let movedForward: Bool
+            let prefix = Self.key(committed)
+            let startsAfterPrevious: Bool
             if let old = last.range, let new = update.range {
-                movedForward = new.lowerBound >= old.upperBound - 0.1
+                startsAfterPrevious = new.lowerBound >= old.upperBound - 0.1
                     && new.lowerBound > old.lowerBound + 0.25
             } else {
-                movedForward = false
+                startsAfterPrevious = false
             }
-            // Some on-device versions restart the partial text after a pause and report no segment times.
-            // Only infer a reset on a large, unrelated shrink, not on normal partial revisions.
-            let likelyUntimedReset = (last.range == nil || update.range == nil) && onDevice
+            // Some local recognizers reset after a pause without reporting segment times.
+            let isUntimedReset = (last.range == nil || update.range == nil) && onDevice
                 && update.time - lastEdit >= 0.7 && previous.count >= 7
-                && incoming.count * 2 <= previous.count && previous.first != incoming.first
-            if !incoming.isEmpty, !incoming.hasPrefix(previous), !previous.hasPrefix(incoming),
-               movedForward || likelyUntimedReset {
+                && !incoming.isEmpty && incoming.count <= previous.count / 2
+                && previous.first != incoming.first
+
+            let canCoverCommitted: Bool
+            if let start = committedStart, let new = update.range {
+                canCoverCommitted = new.lowerBound <= start + 0.25
+            } else {
+                canCoverCommitted = true // Without timing, rely on the normalized text prefix.
+            }
+            if startsAfterPrevious {
+                lastEdit = update.time
+                // Distinct timestamp ranges can legitimately contain exactly the same words.
+                if committed.isEmpty { committedStart = last.range?.lowerBound }
+                committed = merged
+            } else if !prefix.isEmpty, incoming.count > prefix.count, incoming.hasPrefix(prefix), canCoverCommitted {
+                committed = ""
+                committedStart = nil
+            } else if !prefix.isEmpty, incoming == prefix, let new = update.range, let current = last.range,
+                      new.upperBound <= current.lowerBound + 0.1 {
+                // A result covering only an earlier chunk must not erase the newer live chunk.
+                return merged
+            } else if isUntimedReset {
+                if committed.isEmpty { committedStart = last.range?.lowerBound }
                 committed = merged
             }
         }

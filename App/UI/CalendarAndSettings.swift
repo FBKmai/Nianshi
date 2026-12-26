@@ -76,6 +76,8 @@ struct Preferences: View {
                     NavigationLink { CalendarSettingsView(sync: store.calendar) } label: {
                         Label("日历与提醒", systemImage: "calendar")
                     }.accessibilityIdentifier("calendarSettings")
+                    NavigationLink { CollectionView(archive: false) } label: { Label("我的收藏", systemImage: "star") }
+                    NavigationLink { CollectionView(archive: true) } label: { Label("归档", systemImage: "archivebox") }
                     NavigationLink { Trash() } label: { Label("回收站", systemImage: "trash") }
                     Picker("外观", selection: $appearance) {
                         Text("跟随系统").tag(0); Text("浅色").tag(1); Text("深色").tag(2)

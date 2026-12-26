@@ -33,7 +33,7 @@ enum QuickCaptureInbox {
 }
 
 /// Include this file in both targets, so a control can run the intent in the app.
-nonisolated struct QuickCaptureIntent: OpenIntent {
+struct QuickCaptureIntent: OpenIntent {
     static let title: LocalizedStringResource = "打开念时速记"
     static let description = IntentDescription("打开念时的语音或文字速记入口。")
     static let openAppWhenRun = true // iOS 18

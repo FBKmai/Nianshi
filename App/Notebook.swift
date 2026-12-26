@@ -13,9 +13,9 @@ import SwiftData
     private var dirty: Set<UUID> = []
     private var context: ModelContext { container.mainContext }
 
-    init(preview: Bool = false, sample: Bool = false) throws {
+    init(preview: Bool = false, sample: Bool = false, databaseURL: URL? = nil) throws {
         let db = try ModelContainer(for: Record.self, Scratchpad.self,
-                                    configurations: ModelConfiguration(isStoredInMemoryOnly: preview))
+                                    configurations: databaseURL.map { ModelConfiguration(url: $0) } ?? ModelConfiguration(isStoredInMemoryOnly: preview))
         container = db
         let context = db.mainContext
         context.autosaveEnabled = false
@@ -45,7 +45,7 @@ import SwiftData
         records = try context.fetch(FetchDescriptor<Record>(sortBy: [SortDescriptor(\Record.created, order: .reverse)]))
     }
 
-    var visible: [Record] { records.filter { $0.deletedAt == nil } }
+    var visible: [Record] { records.filter { $0.deletedAt == nil && $0.archivedAt == nil } }
     var pending: [Record] { records.filter { $0.pendingSync || $0.syncError != nil } }
 
     @discardableResult func persist() -> Bool {
@@ -64,8 +64,13 @@ import SwiftData
     @discardableResult func insert(_ proposals: [Proposal], source: String, links: [Bool],
                                    clearDraft: Bool = false, allowUndo: Bool = false, checks: [[Int]] = []) -> Bool {
         guard !proposals.isEmpty, !proposals.contains(where: { $0.cleanedTitle.isEmpty }) else { return false }
+        // Do not upsert a second copy if a sheet or a retry commits the same batch twice.
+        let keys = Set(proposals.map(\.id))
+        guard keys.count == proposals.count, !records.contains(where: { keys.contains($0.id) }) else { return false }
+        if clearDraft && draft.text.trimmingCharacters(in: .whitespacesAndNewlines) != source { return false }
         let additions = proposals.enumerated().map { i, p in
             let item = Record(p, source: source, link: links.indices.contains(i) && links[i])
+            if clearDraft { item.sourceDate = draft.reference }
             if checks.indices.contains(i) { item.checked = checks[i] }
             return item
         }
@@ -81,7 +86,7 @@ import SwiftData
     func undoBatch() {
         let items = visible.filter { undoIDs.contains($0.id) }
         guard let first = items.first else { clearUndo(); return }
-        if draft.text.isEmpty { draft.text = first.original; draft.reference = first.created }
+        if draft.text.isEmpty { draft.text = first.original; draft.reference = first.sourceDate ?? first.created }
         items.forEach { $0.deletedAt = Date(); $0.pendingSync = $0.calendarID != nil || working.contains($0.id) }
         if persist() { clearUndo(); items.filter(\.pendingSync).forEach { sync($0) } }
     }
@@ -89,6 +94,22 @@ import SwiftData
 
     func toggle(_ item: Record) {
         item.completedAt = item.isDone ? nil : Date()
+        commit(item)
+    }
+    func archive(_ item: Record) { item.archivedAt = item.archivedAt == nil ? Date() : nil; commit(item) }
+    func convert(_ item: Record) {
+        item.rawKind = (item.kind == .idea ? EntryKind.task : EntryKind.idea).rawValue
+        persist()
+    }
+    func postpone(_ item: Record, days: Int) {
+        var draft = item.proposal
+        let old = draft.due ?? Date()
+        let calendar = Calendar.current
+        let anchor = max(calendar.startOfDay(for: old), calendar.startOfDay(for: Date()))
+        let target = calendar.date(byAdding: .day, value: days, to: anchor) ?? anchor
+        let parts = calendar.dateComponents([.hour, .minute], from: old)
+        draft.due = calendar.date(bySettingHour: parts.hour ?? 0, minute: parts.minute ?? 0, second: 0, of: target)
+        item.apply(draft, link: item.due == nil ? self.calendar.isEnabled : item.wantsCalendar, checks: item.checked)
         commit(item)
     }
     func trash(_ item: Record) { item.deletedAt = Date(); commit(item) }
@@ -129,7 +150,8 @@ import SwiftData
                     }
                     if item.shouldLink, let due = item.due {
                         item.calendarID = try await calendar.upsert(id: key, eventID: item.calendarID,
-                            title: item.title, due: due, hasTime: item.hasTime, reminderMinutes: item.reminderMinutes)
+                            title: item.title, due: due, hasTime: item.hasTime, reminderMinutes: item.reminderMinutes,
+                            secondReminderMinutes: item.secondReminderMinutes)
                     } else if let event = item.calendarID {
                         try await calendar.remove(id: key, eventID: event); item.calendarID = nil
                     }

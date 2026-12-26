@@ -17,6 +17,7 @@ struct CaptureSheet: View {
     @State private var finishing = false
     @State private var listening = false
     @State private var reviews: [EditBuffer] = []
+    @State private var ready: [EditBuffer] = []
     @State private var task: Task<Void, Never>?
     @FocusState private var typing: Bool
     private var cleaned: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -78,7 +79,7 @@ struct CaptureSheet: View {
                     Button("取消", role: .cancel) {}
                 }
                 .sheet(isPresented: Binding(get: { !reviews.isEmpty }, set: { if !$0 { reviews = [] } })) {
-                    ReviewSheet(edits: reviews, source: cleaned) { reviews = []; dismiss() }
+                    ReviewSheet(edits: reviews, ready: ready, source: cleaned) { reviews = []; dismiss() }
                 }
         }.interactiveDismissDisabled(inFlight)
             .onAppear {
@@ -105,6 +106,7 @@ struct CaptureSheet: View {
             Button("存为\(kind.label)", systemImage: kind.symbol) {
                 let raw = cleaned
                 let headline = String(raw.prefix(while: { !$0.isNewline }).prefix(40))
+                ready = []
                 reviews = [EditBuffer(value: Proposal(kind: kind, title: headline, note: headline == raw ? "" : raw), link: false)]
             }.accessibilityIdentifier("manual-" + kind.rawValue)
         }
@@ -157,8 +159,12 @@ struct CaptureSheet: View {
                     if value.due != nil && value.reminderMinutes == nil { value.reminderMinutes = store.calendar.defaultReminderMinutes }
                     return EditBuffer(value: value, link: value.due != nil && store.calendar.isEnabled)
                 }
-                let check = parsed.contains { $0.requiresConfirmation(at: .now) || ($0.reminderMinutes != nil && !store.calendar.isEnabled) }
-                if reviewAll || check { reviews = edits }
+                let now = Date()
+                let checkIDs = Set(parsed.filter { reviewAll || $0.requiresConfirmation(at: now) || ($0.reminderMinutes != nil && !store.calendar.isEnabled) }.map(\.id))
+                if !checkIDs.isEmpty {
+                    ready = edits.filter { !checkIDs.contains($0.id) }
+                    reviews = edits.filter { checkIDs.contains($0.id) }
+                }
                 else if store.insert(edits.map(\.prepared), source: raw, links: edits.map(\.link), clearDraft: true, allowUndo: true) { dismiss() }
                 else { message = "保存失败，原文仍在草稿中。" }
             } catch { if !Task.isCancelled { message = error.localizedDescription } }
@@ -173,6 +179,7 @@ struct CaptureSheet: View {
 
 struct ReviewSheet: View {
     @State var edits: [EditBuffer]
+    let ready: [EditBuffer]
     let source: String
     let saved: () -> Void
     @EnvironmentObject private var store: Notebook
@@ -181,6 +188,11 @@ struct ReviewSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !ready.isEmpty {
+                    DisclosureGroup("另有 \(ready.count) 条已整理，将一起保存") {
+                        ForEach(ready) { item in Label(item.value.title, systemImage: item.value.kind.symbol) }
+                    }
+                }
                 ForEach($edits) { $edit in
                     if edit.value.requiresConfirmation(at: .now) {
                         Text("请核对这条记录的分类和时间。").foregroundStyle(.orange)
@@ -195,8 +207,9 @@ struct ReviewSheet: View {
                     ToolbarItem(placement: .cancellationAction) { Button("返回") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("保存") {
-                            if store.insert(edits.map(\.prepared), source: source, links: edits.map(\.link), clearDraft: true,
-                                            allowUndo: true, checks: edits.map(\.savedChecks)) { saved() }
+                            let batch = ready + edits
+                            if store.insert(batch.map(\.prepared), source: source, links: batch.map(\.link), clearDraft: true,
+                                            allowUndo: true, checks: batch.map(\.savedChecks)) { saved() }
                             else { failed = true }
                         }.disabled(edits.contains { $0.value.cleanedTitle.isEmpty }).accessibilityIdentifier("saveBatch")
                     }

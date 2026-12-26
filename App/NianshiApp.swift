@@ -12,7 +12,7 @@ struct NianshiApp: App {
             Group {
                 if let store {
                     mainView(store).environmentObject(store).modelContainer(store.container)
-                        .preferredColorScheme(appearance == 0 ? nil : (appearance == 1 ? .light : .dark))
+                        .preferredColorScheme(theme)
                 } else if failed {
                     ContentUnavailableView {
                         Label("无法打开本地记录", systemImage: "externaldrive.badge.exclamationmark")
@@ -22,12 +22,17 @@ struct NianshiApp: App {
             }.tint(Color(uiColor: .systemBlue)).environment(\.locale, Locale(identifier: "zh_CN"))
         }
     }
+    private var theme: ColorScheme? {
+        #if DEBUG
+        if args.contains("-UITest") { return args.contains("-night") ? .dark : .light }
+        #endif
+        return appearance == 0 ? nil : (appearance == 1 ? .light : .dark)
+    }
     @ViewBuilder private func mainView(_ store: Notebook) -> some View {
         #if DEBUG
         let width = args.contains("-narrow") ? CGFloat(320) : CGFloat.infinity
         let zoom = args.contains("-largeText")
-        let color: ColorScheme? = args.contains("-night") ? .dark : (args.contains("-UITest") ? .light : nil)
-        Home().frame(maxWidth: width).preferredColorScheme(color)
+        Home().frame(maxWidth: width)
             .transformEnvironment(\.dynamicTypeSize) { if zoom { $0 = .accessibility1 } }
         #else
         Home()
@@ -60,7 +65,7 @@ private enum Panel: String, Identifiable {
     var id: String { rawValue }
 }
 
-private enum Order: String, CaseIterable { case deadline = "截止时间", newest = "最新创建", oldest = "最早创建" }
+private enum Order: String, CaseIterable { case deadline = "截止时间", newest = "最新创建", oldest = "最早创建", priority = "优先级" }
 
 struct Home: View {
     @EnvironmentObject private var store: Notebook
@@ -76,6 +81,7 @@ struct Home: View {
     @State private var date = Date()
     @State private var pendingRoute: URL?
     @State private var clock = Date()
+    @State private var lockDetailLayout: Bool?
     private var hero: Record? {
         let upcoming = store.visible.filter { !$0.isDone && $0.due != nil }.sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }
         return upcoming.first { ($0.deadline ?? .distantPast) > clock } ?? upcoming.first
@@ -91,6 +97,7 @@ struct Home: View {
             }
         }.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned }
+            if order == .priority && a.priority != b.priority { return a.priority > b.priority }
             if order == .deadline, a.deadline != b.deadline { return (a.deadline ?? .distantFuture) < (b.deadline ?? .distantFuture) }
             return order == .oldest ? a.created < b.created : a.created > b.created
         }
@@ -98,13 +105,13 @@ struct Home: View {
     private var current: Record? { store.visible.first { $0.id == selection } }
     var body: some View {
         GeometryReader { proxy in
-            let wide = proxy.size.width >= 685 && !type.isAccessibilitySize
+            let wide = lockDetailLayout ?? (proxy.size.width >= 640 && !type.isAccessibilitySize)
             HStack(spacing: 0) {
                 mainPane.frame(width: wide ? min(430, proxy.size.width * 0.47) : proxy.size.width)
                 if wide {
                     Divider()
                     if let focused = current ?? filtered.first(where: { !$0.isDone }) ?? filtered.first {
-                        RecordDetail(record: focused) { selection = nil }.id(focused.id)
+                        RecordDetail(record: focused, presentation: { lockDetailLayout = $0 ? true : nil }) { selection = nil }.id(focused.id)
                             .frame(maxWidth: .infinity)
                     } else {
                         ContentUnavailableView("从左侧选取记录", systemImage: "rectangle.split.2x1").frame(maxWidth: .infinity)
@@ -114,7 +121,7 @@ struct Home: View {
                 .sheet(isPresented: Binding(get: { !wide && current != nil && panel == nil }, set: { if !$0 && !wide { selection = nil } })) {
                     if let current {
                         NavigationStack {
-                            RecordDetail(record: current) { selection = nil }.navigationBarTitleDisplayMode(.inline)
+                            RecordDetail(record: current, presentation: { lockDetailLayout = $0 ? false : nil }) { selection = nil }.navigationBarTitleDisplayMode(.inline)
                                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { selection = nil } } }
                         }
                     }
@@ -134,6 +141,7 @@ struct Home: View {
         .onOpenURL { url in accept(url) }
         .onReceive(NotificationCenter.default.publisher(for: QuickCaptureInbox.didReceive)) { _ in drain() }
         .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending() } }
+        .onChange(of: lockDetailLayout) { _, lock in if lock == nil { drain() } }
         .onChange(of: selection) { _, id in if id == nil { drain() } }
         .onAppear { drain(); store.retryPending() }
         .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { clock = $0 }
@@ -143,12 +151,13 @@ struct Home: View {
     }
     private func accept(_ url: URL) {
         guard url.scheme == "nianshi", ["text", "voice"].contains(url.host ?? "") else { return }
-        if panel != nil || phase != .active { pendingRoute = url; return }
+        if panel != nil || lockDetailLayout != nil || phase != .active { pendingRoute = url; return }
         if selection != nil { pendingRoute = url; selection = nil; return }
         pendingRoute = nil; panel = url.host == "voice" ? .voice : .quick
     }
     private func drain() { if let url = QuickCaptureInbox.takePendingURL() ?? pendingRoute { accept(url) } }
     private var mainPane: some View {
+        VStack(spacing: 4) {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -156,7 +165,8 @@ struct Home: View {
                     if search {
                         TextField("搜索标题、内容和标签", text: $query).submitLabel(.search).surface(14)
                     } else if page == .today {
-                        Button { if let hero { selection = hero.id } else { panel = .quick } } label: { Hero(record: hero) }
+                        let upcoming = hero
+                        Button { if let upcoming { selection = upcoming.id } else { panel = .quick } } label: { Hero(record: upcoming) }
                             .buttonStyle(.plain).accessibilityIdentifier("hero")
                     } else if page == .calendar {
                         MonthGrid(date: $date, entries: store.visible)
@@ -171,7 +181,7 @@ struct Home: View {
                     rows
                 }.padding(.horizontal, 16).padding(.vertical, 12)
             }.scrollDismissesKeyboard(.interactively).onChange(of: page) { _, _ in scroll.scrollTo("top", anchor: .top) }
-        }.safeAreaInset(edge: .bottom, spacing: 0) {
+        }.clipped()
             VStack(spacing: 6) {
                 if !store.undoIDs.isEmpty {
                     HStack {

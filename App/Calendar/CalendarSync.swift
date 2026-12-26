@@ -23,6 +23,7 @@ final class CalendarSync: ObservableObject {
 
     private static let modeKey = "nianshi.calendar.mode"
     private static let reminderKey = "nianshi.calendar.defaultReminderMinutes"
+    private static let reminderMinutesRange = 0...525_600
 
     convenience init() {
         self.init(access: EventKitCalendarAccess(), defaults: .standard)
@@ -32,7 +33,9 @@ final class CalendarSync: ObservableObject {
         self.access = access
         self.defaults = defaults
         mode = defaults.string(forKey: Self.modeKey).flatMap(Mode.init(rawValue:)) ?? .off
-        reminderPreference = (defaults.object(forKey: Self.reminderKey) as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        reminderPreference = (defaults.object(forKey: Self.reminderKey) as? Int).flatMap {
+            Self.reminderMinutesRange.contains($0) ? $0 : nil
+        }
         lastAuthorization = access.authorization
         activationObserver = NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in
@@ -44,11 +47,11 @@ final class CalendarSync: ObservableObject {
     var isEnabled: Bool { mode != .off && accessProblem(for: mode) == nil }
     var canUpdate: Bool { mode == .full && isEnabled }
 
-    /// nil means no alert; 0 means an alert at the event's start. Negative preferences are ignored.
+    /// nil means no default alert; 0 means an alert at the event's start. Out-of-range values are ignored.
     var defaultReminderMinutes: Int? {
         get { reminderPreference }
         set {
-            if let newValue, newValue < 0 { return }
+            if let newValue, !Self.reminderMinutesRange.contains(newValue) { return }
             guard reminderPreference != newValue else { return }
             reminderPreference = newValue
             if let newValue {
@@ -94,13 +97,16 @@ final class CalendarSync: ObservableObject {
     /// Persist the result after every successful upsert. In add-only mode a matching receipt
     /// makes this call a no-op: existing events cannot be read or changed in that mode.
     /// A non-nil receipt that cannot be verified in full mode never causes a replacement insert.
+    /// On writes, each nil reminder is omitted, 0 fires at the start, and equal offsets are merged.
     func upsert(
-        id: UUID, eventID: String?, title: String, due: Date, hasTime: Bool, reminderMinutes: Int?
+        id: UUID, eventID: String?, title: String, due: Date, hasTime: Bool,
+        reminderMinutes: Int?, secondReminderMinutes: Int? = nil
     ) async throws -> String {
         try requireAccess()
         let receipt = try eventID.map { try CalendarEventReceipt($0, for: id) }
         if mode == .addOnly, let receipt { return receipt.encoded }
-        if let reminderMinutes, reminderMinutes < 0 { throw CalendarSyncError.invalidReminder }
+        let minutes = [reminderMinutes, secondReminderMinutes].compactMap { $0 }
+        guard minutes.allSatisfy(Self.reminderMinutesRange.contains) else { throw CalendarSyncError.invalidReminder }
 
         let calendar = Calendar.current
         let interval = try CalendarEventTiming.interval(for: due, hasTime: hasTime, calendar: calendar)
@@ -121,7 +127,9 @@ final class CalendarSync: ObservableObject {
         event.startDate = interval.start
         event.endDate = interval.end
         event.url = marker
-        event.alarms = reminderMinutes.map { [EKAlarm(relativeOffset: -Double($0) * 60)] }
+        var seenMinutes = Set<Int>()
+        let alarms = minutes.filter { seenMinutes.insert($0).inserted }.map { EKAlarm(relativeOffset: -Double($0) * 60) }
+        event.alarms = alarms.isEmpty ? nil : alarms
 
         let identifiers: CalendarEventIdentifiers?
         do {
@@ -220,10 +228,12 @@ struct CalendarEventTiming {
             guard end.timeIntervalSinceReferenceDate.isFinite, end > due else { throw CalendarSyncError.invalidDate }
             return DateInterval(start: due, end: end)
         }
-        guard let day = calendar.dateInterval(of: .day, for: due), day.duration > 0, day.contains(due) else {
+        guard let day = calendar.dateInterval(of: .day, for: due), day.duration >= 1, day.contains(due) else {
             throw CalendarSyncError.invalidDate
         }
-        return day
+        // EventKit includes the day containing an all-day endDate. Passing the next
+        // midnight would include that entire day, so use the last second of this day.
+        return DateInterval(start: day.start, end: day.end.addingTimeInterval(-1))
     }
 }
 
@@ -357,7 +367,7 @@ enum CalendarSyncError: LocalizedError, Equatable {
         case .requestFailed: return "无法请求日历权限，请稍后重试或检查系统设置。"
         case .noDefaultCalendar: return "找不到系统默认日历，请先在系统中设置可写的默认日历。"
         case .calendarReadOnly: return "该日历不可写，念时无法修改其中的事件。"
-        case .invalidReminder: return "提醒提前分钟数不能小于零。"
+        case .invalidReminder: return "每条提醒的提前分钟数必须在 0 至 525600 之间。"
         case .invalidDate: return "事件日期无效，无法写入日历。"
         case .invalidLink: return "日历关联已失效，或不属于这条念时条目。未修改系统日历。"
         case .ownershipMismatch: return "无法确认该日历事件由这条念时条目创建。未修改系统日历。"

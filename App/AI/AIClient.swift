@@ -123,7 +123,8 @@ struct AIClient: Sendable {
         var seenCursors = Set<String>()
         // Query only the configured path, never a provider-supplied link.
         for _ in 0..<20 {
-            let request = try connection.request(path: connection.provider.modelsPath, fallback: "models", cursor: cursor)
+            var request = try connection.request(path: connection.provider.modelsPath, fallback: "models", cursor: cursor)
+            request.httpMethod = "GET"
             let data = try await checkedData(for: request)
             guard let page = try? JSONDecoder().decode(ModelsReply.self, from: data) else {
                 throw AIError.invalidResponse
@@ -148,10 +149,13 @@ struct AIClient: Sendable {
             exchange = try await transport.send(request)
         } catch is CancellationError {
             throw CancellationError()
-        } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+        } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch let error as URLError where error.code == .timedOut {
             throw AIError.timeout
+        } catch let error as URLError where error.code == .networkConnectionLost
+            || error.code == .cannotConnectToHost || error.code == .notConnectedToInternet {
+            throw AIError.transientTransport
         } catch {
             // Never surface NSError, URL, headers, or provider body; any could contain a credential.
             throw AIError.transport
@@ -168,6 +172,7 @@ struct AIClient: Sendable {
         case 408: throw AIError.timeout
         case 429: throw AIError.rateLimited
         case 400, 422: throw AIError.rejected
+        case 500, 502, 503, 504, 529: throw AIError.transientServer
         case 500..<600: throw AIError.server
         default: throw AIError.http
         }
