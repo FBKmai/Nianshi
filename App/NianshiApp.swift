@@ -20,7 +20,7 @@ struct NianshiApp: App {
                     actions: { Button("重试") { load() } }
                 } else { ProgressView("正在打开念时…").task { load() } }
             }.tint(Color(uiColor: .systemBlue)).environment(\.locale, Locale(identifier: "zh_CN"))
-                .onOpenURL { QuickCaptureInbox.receive($0) }
+                .onOpenURL { QuickCaptureInbox.shared.receive($0) }
         }
     }
     private var theme: ColorScheme? {
@@ -168,12 +168,12 @@ struct Home: View {
         if selection != nil { pendingRoute = url; selection = nil; return }
         pendingRoute = nil; panel = url.host == "voice" ? .voice : .quick
     }
-    private func drain() { if let url = QuickCaptureInbox.takePendingURL() ?? pendingRoute { accept(url) } }
+    private func drain() { if let url = QuickCaptureInbox.shared.takePendingURL() ?? pendingRoute { accept(url) } }
     private func mainPane(wide: Bool, active: UUID?, contents: [Record]) -> some View {
         VStack(spacing: 4) {
             ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                List {
+                    Group {
                         header.id("top")
                         if search {
                             TextField("搜索标题、内容和标签", text: $query).submitLabel(.search).surface(14)
@@ -192,8 +192,15 @@ struct Home: View {
                             Button { panel = .settings } label: { Label("日历有 \(store.pending.count) 条待处理", systemImage: "calendar.badge.exclamationmark").font(.subheadline).foregroundStyle(.orange) }
                         }
                         rows(contents, active: active)
-                    }.padding(.horizontal, 16).padding(.vertical, 12)
-                }.scrollDismissesKeyboard(.interactively).onChange(of: page) { _, _ in scroll.scrollTo("top", anchor: .top) }
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                .listStyle(.plain).scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 0)
+                .contentMargins(.vertical, 5, for: .scrollContent)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: page) { _, _ in scroll.scrollTo("top", anchor: .top) }
             }.clipped()
             VStack(spacing: 6) {
                 if !store.undoIDs.isEmpty {

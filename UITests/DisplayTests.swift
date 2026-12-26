@@ -33,10 +33,18 @@ final class DisplayTests: XCTestCase {
         let app = launch("-sample")
         app.buttons["tab-tasks"].tap()
         let row = app.buttons["openRow"].firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 6)); row.swipeLeft()
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        let before = row.label
+        let cell = app.cells.containing(.button, identifier: "openRow").firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 5))
+        let from = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.81, dy: 0.5))
+        let to = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5))
+        from.press(forDuration: 0.07, thenDragTo: to)
         shot("29-Swipe", app)
-        let later = app.buttons["swipePostpone"].firstMatch
+        let later = app.buttons.matching(NSPredicate(format: "identifier == 'swipePostpone' OR label CONTAINS '延期一天'")).firstMatch
         XCTAssertTrue(later.waitForExistence(timeout: 5)); later.tap()
+        Thread.sleep(forTimeInterval: 0.9)
+        XCTAssertNotEqual(before, row.label)
         app.buttons["add"].tap(); shot("30-NewMenu", app, dock: false)
     }
     func testSearchAndGuide() {
@@ -79,6 +87,18 @@ final class DisplayTests: XCTestCase {
         XCTAssertTrue(undo.waitForExistence(timeout: 6)); shot("35-Batch", app)
         undo.tap(); XCTAssertTrue(draft.waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["openRow"].firstMatch.exists)
+    }
+    func testPermissionAndTrash() {
+        let app = launch("-sample")
+        app.buttons["record"].tap()
+        XCTAssertTrue(app.buttons["voiceToggle"].firstMatch.waitForExistence(timeout: 7))
+        Thread.sleep(forTimeInterval: 1)
+        shot("36-VoiceDenied", app, dock: false)
+        app.buttons["关闭"].firstMatch.tap()
+        app.buttons["settings"].firstMatch.tap()
+        let link = app.descendants(matching: .any)["trashList"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 4))
+        if !link.isHittable { app.swipeUp() }; link.tap(); shot("37-Trash", app, dock: false)
     }
     func testDisplay() {
         let app = launch("-sample")

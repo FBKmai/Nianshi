@@ -17,11 +17,14 @@ nonisolated enum QuickCaptureRoute: String, AppEnum {
 /// The foreground App Intent and the app's scene share this in-process inbox.
 /// The notification is only a wake-up signal; drain once to handle cold and warm launches alike.
 @MainActor
-enum QuickCaptureInbox {
+final class QuickCaptureInbox {
+    static let shared = QuickCaptureInbox()
+    private let center: NotificationCenter
+    init(center: NotificationCenter = .default) { self.center = center }
     nonisolated static let didReceive = Notification.Name("Nianshi.QuickCaptureInbox.didReceive")
-    private static var pendingURL: URL?
+    private var pendingURL: URL?
 
-    static func receive(_ url: URL) {
+    func receive(_ url: URL) {
         guard url.scheme?.lowercased() == "nianshi", url.user == nil, url.password == nil,
               url.port == nil, url.query == nil, url.fragment == nil,
               url.path.isEmpty || url.path == "/",
@@ -29,12 +32,12 @@ enum QuickCaptureInbox {
         enqueue(route)
     }
 
-    fileprivate static func enqueue(_ route: QuickCaptureRoute) {
+    fileprivate func enqueue(_ route: QuickCaptureRoute) {
         pendingURL = route.url
-        NotificationCenter.default.post(name: didReceive, object: nil)
+        center.post(name: Self.didReceive, object: nil)
     }
 
-    static func takePendingURL() -> URL? {
+    func takePendingURL() -> URL? {
         defer { pendingURL = nil }
         return pendingURL
     }
@@ -64,7 +67,7 @@ struct QuickCaptureIntent: OpenIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        QuickCaptureInbox.enqueue(target)
+        QuickCaptureInbox.shared.enqueue(target)
         return .result()
     }
 }

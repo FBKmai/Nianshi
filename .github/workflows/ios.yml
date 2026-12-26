@@ -46,6 +46,7 @@ jobs:
           set -eo pipefail
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" build/Derived/Build/Products/Debug-iphonesimulator/Nianshi.app
+          xcrun simctl privacy "$UDID" revoke microphone com.fbkmai.nianshi
           xcrun simctl privacy "$UDID" grant calendar-full com.fbkmai.nianshi || xcrun simctl privacy "$UDID" grant calendar com.fbkmai.nianshi || true
           xcodebuild test-without-building -skip-testing:NianshiUITests/WideTests -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Tests.xcresult -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|Test Case|passed|failed|SUCCEEDED|FAILED|Screen:'
       - name: Wide windows and edit continuity (iPad mini simulator)
