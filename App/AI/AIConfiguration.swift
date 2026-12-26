@@ -152,7 +152,9 @@ struct AIEndpoint: Sendable {
         let suffix = try Self.path(route)
         // Only a local path can be overridden. A leading slash replaces the base path, not the host.
         var result = components
-        let prefix = route.hasPrefix("/") ? [] : try Self.path(components.percentEncodedPath)
+        let prefix: [String]
+        if route.hasPrefix("/") { prefix = [] }
+        else { prefix = try Self.path(components.percentEncodedPath) }
         result.percentEncodedPath = "/" + (prefix + suffix).joined(separator: "/")
         if let cursor { result.queryItems = [URLQueryItem(name: "after_id", value: cursor)] }
         guard let url = result.url else { throw AIError.invalidPath }

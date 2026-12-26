@@ -14,7 +14,7 @@ struct AISettingsView: View {
         var id: UUID { provider.id }
     }
 
-    private enum Operation { case test, refresh }
+    private enum Operation: Equatable { case test, refresh }
 
     var body: some View {
         Form {
@@ -209,7 +209,9 @@ private struct AIProviderEditor: View {
                 }
 
                 Section {
-                    Picker("从列表选择默认模型", selection: $draft.defaultModel) {
+                    Picker("从列表选择默认模型", selection: Binding(get: { draft.defaultModel.aiTrimmed }, set: {
+                        draft.defaultModel = $0
+                    })) {
                         Text("未设置").tag("")
                         ForEach(modelChoices, id: \.self) { model in Text(model).tag(model) }
                     }

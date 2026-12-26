@@ -22,8 +22,9 @@ jobs:
       - name: Generate Xcode project and select simulator
         run: |
           set -eo pipefail
+          if [ -d /Applications/Xcode_27.2.app ]; then sudo xcode-select -s /Applications/Xcode_27.2.app; fi
           xcodebuild -version
-          xcrun simctl help || true
+          xcrun simctl list runtimes
           xcrun simctl list devices available
           command -v xcodegen || brew install xcodegen
           mkdir -p build
@@ -68,3 +69,4 @@ jobs:
             build/Nianshi-unsigned.ipa
             build/SHA256.txt
           if-no-files-found: error
+

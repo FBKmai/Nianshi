@@ -75,7 +75,9 @@ final class AIService: ObservableObject {
         guard !provider.name.isEmpty else { throw AIError.missingName }
         try AIEndpoint.validateOverride(provider.generationPath)
         try AIEndpoint.validateOverride(provider.modelsPath)
-        let endpoint = provider.baseURL.isEmpty ? nil : try AIEndpoint(baseURL: provider.baseURL)
+        let endpoint: AIEndpoint?
+        if provider.baseURL.isEmpty { endpoint = nil }
+        else { endpoint = try AIEndpoint(baseURL: provider.baseURL) }
         let existing = configuration.providers.first { $0.id == provider.id }
         let previousOrigin = existing.flatMap { try? AIEndpoint(baseURL: $0.baseURL).origin }
         let originChanged = previousOrigin != endpoint?.origin

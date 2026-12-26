@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 
@@ -7,7 +8,7 @@ choices = []
 for runtime, devices in available.items():
     if '.iOS-' not in runtime:
         continue
-    version = tuple(map(int, runtime.split('iOS-')[-1].split('-')))
+    version = tuple(map(int, re.findall(r'\d+', runtime.split('iOS-')[-1])[:2]))
     for device in devices:
         if not device['name'].startswith('iPhone'):
             continue
@@ -17,3 +18,4 @@ if not choices:
 _, version, name, udid = max(choices)
 print('Testing:', name, version, file=sys.stderr)
 print(udid)
+

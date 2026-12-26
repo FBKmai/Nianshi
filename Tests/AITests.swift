@@ -266,7 +266,7 @@ final class AITests: XCTestCase {
         provider.baseURL = "https://s2a.example.test"
         let (service, _) = makeService(provider, transport: transport)
         try service.saveProvider(provider, keyChange: .replace(secret))
-        for expected: AIError in [.redirected, .unauthorized, .transport, .invalidResponse] {
+        for expected in [AIError.redirected, .unauthorized, .transport, .invalidResponse] {
             do {
                 try await service.testConnection()
                 XCTFail("Expected a sanitized error")
@@ -338,7 +338,7 @@ final class AITests: XCTestCase {
         provider.baseURL = "https://s2a.example.test"
         provider.authentication = .none
         let (service, _) = makeService(provider, transport: transport)
-        for expected: AIError in [.noOutput, .invalidProposals] {
+        for expected in [AIError.noOutput, .invalidProposals] {
             do {
                 _ = try await service.parse("一个想法", now: Date())
                 XCTFail("Expected to reject incomplete or invalid content")
@@ -358,10 +358,11 @@ final class AITests: XCTestCase {
     }
 
     private func responses(_ text: String) throws -> StubTransport.Reply {
-        try .json(["status": "completed", "output": [
+        let items: [[String: Any]] = [
             ["type": "reasoning"],
             ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
-        ]])
+        ]
+        return try .json(["status": "completed", "output": items])
     }
 
     private func requestBody(_ request: URLRequest) throws -> [String: Any] {
