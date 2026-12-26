@@ -56,9 +56,9 @@ import SwiftData
             return false
         }
     }
-    func updateDraft(_ text: String, reference: Date? = nil) {
+    @discardableResult func updateDraft(_ text: String, reference: Date? = nil) -> Bool {
         if let reference { draft.reference = reference }
-        draft.text = text; persist()
+        draft.text = text; return persist()
     }
 
     @discardableResult func insert(_ proposals: [Proposal], source: String, links: [Bool],
@@ -115,9 +115,9 @@ import SwiftData
     func trash(_ item: Record) { item.deletedAt = Date(); commit(item) }
     func restore(_ item: Record) { item.deletedAt = nil; commit(item) }
     func purge(_ item: Record) {
-        guard !item.pendingSync, !working.contains(item.id), item.calendarID == nil else { return }
-        let key = item.id; context.delete(item)
-        if persist() { records.removeAll { $0.id == key } }
+        guard item.deletedAt != nil, !item.pendingSync, !working.contains(item.id), item.calendarID == nil else { return }
+        let keep = records.filter { $0 !== item }; context.delete(item)
+        if persist() { records = keep }
     }
     func commit(_ item: Record) {
         item.pendingSync = item.shouldLink || item.calendarID != nil || working.contains(item.id)

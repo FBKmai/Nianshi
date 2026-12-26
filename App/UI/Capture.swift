@@ -7,6 +7,9 @@ struct CaptureSheet: View {
     @ObservedObject var ai: AIService
     let voice: Bool
     @AppStorage("reviewAll") private var reviewAll = false
+    @AppStorage("endOnPause") private var endOnPause = true
+    @State private var lastSpeech = Date.distantPast
+    @State private var silence: Task<Void, Never>?
     @StateObject private var recorder = VoiceRecorder()
     @State private var text = ""
     @State private var prefix = ""
@@ -46,7 +49,10 @@ struct CaptureSheet: View {
                     if let problem = message ?? recorder.errorMessage {
                         Label(problem, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
                     }
-                    if busy { ProgressView("保留原文，等待模型返回…") }
+                    if busy {
+                        ProgressView("已保存原文，正在整理…")
+                        Button("停止整理，保留草稿") { task?.cancel(); busy = false; message = "已停止整理，原文保存在本机。" }
+                    }
                     else {
                         Button {
                             if recorder.isRecording { finishVoice() } else { startVoice() }
@@ -88,7 +94,7 @@ struct CaptureSheet: View {
                 .sheet(isPresented: Binding(get: { !reviews.isEmpty }, set: { if !$0 { reviews = [] } })) {
                     ReviewSheet(edits: reviews, ready: ready, source: cleaned) { reviews = []; dismiss() }
                 }
-        }.interactiveDismissDisabled(inFlight)
+        }.interactiveDismissDisabled(inFlight || store.error != nil)
             .onAppear {
                 guard !initialized else { return }
                 initialized = true; text = store.draft.text
@@ -101,12 +107,17 @@ struct CaptureSheet: View {
                 store.updateDraft(new, reference: old.isEmpty ? Date() : nil)
             }
             .onChange(of: recorder.transcript) { _, value in
-                guard listening && !value.isEmpty else { return }; text = prefix + value
+                guard listening && !value.isEmpty else { return }
+                text = prefix + value; lastSpeech = Date()
+                watchPause()
             }
             .onChange(of: recorder.isRecording) { _, active in
                 if !active && listening && !finishing { finishVoice() }
             }
-            .onDisappear { task?.cancel(); recorder.cancel() }
+            .onChange(of: recorder.level) { _, level in
+                if level >= 0.37 && recorder.isRecording { lastSpeech = Date() }
+            }
+            .onDisappear { silence?.cancel(); task?.cancel(); recorder.cancel() }
     }
     @ViewBuilder private var manualButtons: some View {
         ForEach(EntryKind.allCases, id: \.self) { kind in
@@ -121,6 +132,7 @@ struct CaptureSheet: View {
     private var voiceHint: String {
         if recorder.isStarting { return "正在准备麦克风…" }
         if finishing { return "正在完成转写…" }
+        if recorder.isRecording && endOnPause { return "停顿 4 秒自动结束，也可轻点停止" }
         if recorder.isRecording { return ai.isConfigured ? "轻点结束，自动交给 AI 整理" : "轻点结束，保留转写文字" }
         return "轻点麦克风说话，也可以直接打字"
     }
@@ -134,29 +146,41 @@ struct CaptureSheet: View {
             }
         }.frame(maxWidth: 300).frame(height: 56)
     }
+    private func watchPause() {
+        guard endOnPause && !finishing else { return }
+        silence?.cancel()
+        silence = Task { @MainActor in
+            while !Task.isCancelled && recorder.isRecording && !finishing {
+                let remaining = 4 - Date().timeIntervalSince(lastSpeech)
+                if remaining <= 0 { finishVoice(); return }
+                do { try await Task.sleep(for: .seconds(min(4, remaining))) } catch { return }
+            }
+        }
+    }
     private func startVoice() {
         typing = false; message = nil; prefix = cleaned.isEmpty ? "" : cleaned + "\n"; listening = true
         task = Task { await recorder.start() }
     }
     private func finishVoice() {
         guard !finishing else { return }
-        finishing = true
+        silence?.cancel(); finishing = true
         task = Task { @MainActor in
             let final = await recorder.finish()
             guard !Task.isCancelled else { return }
             listening = false; finishing = false
             guard !final.isEmpty else { message = recorder.errorMessage ?? "没有听清，请再试一次。"; return }
             text = prefix + final
-            store.updateDraft(text, reference: store.draft.text.isEmpty ? Date() : nil)
+            guard store.updateDraft(text, reference: store.draft.text.isEmpty ? Date() : nil) else { message = "无法保存草稿，请复制原文备份。"; return }
             if ai.isConfigured && recorder.errorMessage == nil { organize() }
         }
     }
     private func organize() {
         guard !cleaned.isEmpty && !busy else { return }
+        guard store.draft.text == text || store.updateDraft(text) else { message = "本机存储失败，请复制原文备份。"; return }
         typing = false; message = nil; busy = true
         let raw = cleaned, reference = store.draft.reference
         task = Task { @MainActor in
-            defer { busy = false }
+            defer { if !Task.isCancelled { busy = false } }
             do {
                 let parsed = try await ai.parse(raw, now: reference)
                 try Task.checkCancellation()
@@ -178,9 +202,10 @@ struct CaptureSheet: View {
         }
     }
     private func close() {
-        task?.cancel(); listening = false
+        silence?.cancel(); task?.cancel(); listening = false
         if !recorder.transcript.isEmpty && recorder.isRecording { text = prefix + recorder.transcript }
-        store.updateDraft(text); recorder.cancel(); dismiss()
+        recorder.cancel()
+        if store.updateDraft(text) { dismiss() } else { message = "无法保存草稿，请复制原文备份。" }
     }
 }
 

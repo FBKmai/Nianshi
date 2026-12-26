@@ -37,7 +37,7 @@ enum AIAuthentication: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 enum AIReasoning: String, Codable, CaseIterable, Identifiable, Sendable {
-    case automatic, low, medium, high
+    case automatic, low, medium, high, xhigh
 
     var id: Self { self }
     var label: String {
@@ -46,6 +46,7 @@ enum AIReasoning: String, Codable, CaseIterable, Identifiable, Sendable {
         case .low: return "低"
         case .medium: return "中"
         case .high: return "高"
+        case .xhigh: return "极高"
         }
     }
     var anthropicBudget: Int? {
@@ -54,6 +55,7 @@ enum AIReasoning: String, Codable, CaseIterable, Identifiable, Sendable {
         case .low: return 1024
         case .medium: return 2048
         case .high: return 4096
+        case .xhigh: return 6144
         }
     }
 }
@@ -71,6 +73,19 @@ struct AIProvider: Codable, Equatable, Identifiable, Sendable {
     var defaultModel = ""
     var backupModel: String? = nil
     var reasoning: AIReasoning = .automatic
+    var favoriteIDs: [String]? = nil
+    var modelNames: [String: String]? = nil
+
+    func modelName(for id: String) -> String {
+        if let title = modelNames?[id], !title.aiTrimmed.isEmpty { return title + " · " + id }
+        return id
+    }
+    mutating func star(_ id: String) {
+        guard !id.isEmpty else { return }
+        var ids = favoriteIDs ?? []
+        if ids.contains(id) { ids.removeAll { $0 == id } } else { ids.insert(id, at: 0) }
+        favoriteIDs = ids
+    }
 
     var modelOptions: [String] { Self.uniqueModels(models + discoveredModels + [defaultModel, backupModel ?? ""]) }
 

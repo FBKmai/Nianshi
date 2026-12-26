@@ -41,10 +41,24 @@ jobs:
         id: check
         run: |
           set -eo pipefail
-          xcodebuild test-without-building -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Tests.xcresult -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|Test Case|passed|failed|SUCCEEDED|FAILED|Screen:'
+          xcrun simctl install "$UDID" build/Derived/Build/Products/Debug-iphonesimulator/Nianshi.app
+          xcrun simctl privacy "$UDID" grant calendar-full com.fbkmai.nianshi || xcrun simctl privacy "$UDID" grant calendar com.fbkmai.nianshi || true
+          xcodebuild test-without-building -skip-testing:NianshiUITests/WideTests -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Tests.xcresult -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|Test Case|passed|failed|SUCCEEDED|FAILED|Screen:'
+      - name: Wide windows and edit continuity (iPad mini simulator)
+        id: wide
+        if: always() && steps.check.outcome != 'skipped'
+        run: |
+          set -eo pipefail
+          ipad=$(python3 Tools/simulator.py --wide)
+          xcrun simctl shutdown "$UDID" || true
+          xcodebuild test-without-building -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$ipad" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Wide.xcresult -only-testing:NianshiUITests/WideTests -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/wide.log | grep -E 'warning:|error:|Test Case|passed|failed|SUCCEEDED|FAILED|Screen:'
       - name: Collect screenshots
         if: always() && steps.check.outcome != 'skipped'
         run: |
+          if test -d build/Wide.xcresult; then
+            xcrun xcresulttool get test-results summary --path build/Wide.xcresult > build/wide-summary.json || true
+            xcrun xcresulttool export attachments --path build/Wide.xcresult --output-path build/WideScreens || true
+          fi
           if test -d build/Tests.xcresult; then
             xcrun xcresulttool get test-results summary --path build/Tests.xcresult > build/summary.json || true
             xcrun xcresulttool export attachments --path build/Tests.xcresult --output-path build/Screens || true
@@ -55,6 +69,9 @@ jobs:
           name: Nianshi-Display
           path: |
             build/Screens
+            build/WideScreens
+            build/wide-summary.json
+            build/wide.log
             build/summary.json
             build/test.log
             build/compile.log

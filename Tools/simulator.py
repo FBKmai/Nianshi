@@ -10,7 +10,8 @@ for runtime, devices in available.items():
         continue
     version = tuple(map(int, re.findall(r'\d+', runtime.split('iOS-')[-1])[:2]))
     for device in devices:
-        if not device['name'].startswith('iPhone'):
+        family = 'iPad mini' if '--wide' in sys.argv else 'iPhone'
+        if not device['name'].startswith(family):
             continue
         choices.append(('Duo' in device['name'], version, device['name'], device['udid']))
 if not choices:

@@ -189,7 +189,7 @@ struct RecordDetail: View {
                 HStack {
                     Label(record.kind.label, systemImage: record.kind.symbol).font(.subheadline.bold()).foregroundStyle(record.kind == .task ? Ink.blue : Ink.violet)
                     Spacer()
-                    Button("编辑", systemImage: "pencil") { presentation(true); edit = true }.buttonStyle(.bordered)
+                    Button("编辑", systemImage: "pencil") { presentation(true); edit = true }.buttonStyle(.bordered).accessibilityIdentifier("detailEdit")
                     Menu {
                         Button(record.pinned ? "取消置顶" : "置顶", systemImage: "pin") { record.pinned.toggle(); store.persist() }
                         RecordActions(item: record, close: close)

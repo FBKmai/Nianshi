@@ -59,6 +59,7 @@ struct MonthGrid: View {
 struct Preferences: View {
     @EnvironmentObject var store: Notebook
     @Environment(\.dismiss) var dismiss
+    @AppStorage("endOnPause") private var endOnPause = true
     @AppStorage("reviewAll") private var review = false
     @AppStorage("appearance") private var appearance = 0
     @State private var unlink: Record?
@@ -69,8 +70,9 @@ struct Preferences: View {
                     NavigationLink { AISettingsView(service: store.ai) } label: {
                         Label("AI 服务与默认模型", systemImage: "sparkles")
                     }.accessibilityIdentifier("aiSettings")
+                    Toggle("停顿 4 秒自动结束录音", isOn: $endOnPause)
                     Toggle("每次保存前核对", isOn: $review)
-                    NavigationLink { shortcutHelp } label: { Label("语音与快捷入口", systemImage: "mic") }
+                    NavigationLink { shortcutHelp } label: { Label("语音与快捷入口", systemImage: "mic") }.accessibilityIdentifier("shortcutGuide")
                 } header: { Text("智能速记") } footer: { Text("默认只在内容或日期不确定时询问。AI 仅接收速记文字；未配置时也能手动分类保存。") }
                 Section {
                     NavigationLink { CalendarSettingsView(sync: store.calendar) } label: {
@@ -78,7 +80,7 @@ struct Preferences: View {
                     }.accessibilityIdentifier("calendarSettings")
                     NavigationLink { CollectionView(archive: false) } label: { Label("我的收藏", systemImage: "star") }
                     NavigationLink { CollectionView(archive: true) } label: { Label("归档", systemImage: "archivebox") }
-                    NavigationLink { Trash() } label: { Label("回收站", systemImage: "trash") }
+                    NavigationLink { Trash() } label: { Label("回收站", systemImage: "trash") }.accessibilityIdentifier("trashList")
                     Picker("外观", selection: $appearance) {
                         Text("跟随系统").tag(0); Text("浅色").tag(1); Text("深色").tag(2)
                     }

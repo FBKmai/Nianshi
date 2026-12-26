@@ -4,6 +4,9 @@ final class HingeTests: XCTestCase {
     @MainActor func testFoldUnfoldContinuity() throws {
         continueAfterFailure = false
         let device = XCUIDevice.shared
+        guard ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)) else {
+            throw XCTSkip("iOS 27.2 Duo simulator rejects XCUIHinge.angle; test on a newer Duo runtime")
+        }
         guard let hinge = device.hinge else { throw XCTSkip("Duo hinge not available in this runtime") }
         let app = XCUIApplication()
         app.launchArguments = ["-UITest", "-sample", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
@@ -21,7 +24,7 @@ final class HingeTests: XCTestCase {
         capture("19-Unfolded")
         device.orientation = .landscapeLeft
         capture("20-DuoLandscape")
-        let edit = app.buttons["编辑"].firstMatch
+        let edit = app.buttons["detailEdit"].firstMatch
         if edit.waitForExistence(timeout: 4) {
             edit.tap()
             let title = app.descendants(matching: .any)["titleField"].firstMatch

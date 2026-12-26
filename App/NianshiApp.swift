@@ -32,7 +32,13 @@ struct NianshiApp: App {
         #if DEBUG
         let width = args.contains("-narrow") ? CGFloat(320) : CGFloat.infinity
         let zoom = args.contains("-largeText")
-        Home().frame(maxWidth: width)
+        GeometryReader { geo in
+            let resize = args.contains("-windowResize") && geo.size.width < geo.size.height
+            let innerWidth: CGFloat = args.contains("-portraitInner") ? 669 : (args.contains("-landscapeInner") ? 951 : width)
+            let innerHeight: CGFloat = args.contains("-landscapeInner") ? 669 : (args.contains("-portraitInner") ? 951 : .infinity)
+            Home().frame(maxWidth: resize ? 420 : innerWidth, maxHeight: innerHeight)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
             .transformEnvironment(\.dynamicTypeSize) { if zoom { $0 = .accessibility1 } }
         #else
         Home()

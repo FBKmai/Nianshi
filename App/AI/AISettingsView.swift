@@ -110,8 +110,10 @@ struct AISettingsView: View {
             do {
                 switch action {
                 case .test:
+                    let start = ProcessInfo.processInfo.systemUptime
                     try await service.testConnection()
-                    result = "连接成功，当前模型已返回文字。"
+                    let duration = ProcessInfo.processInfo.systemUptime - start
+                    result = "连接成功 · " + String(format: "%.2f 秒", duration) + " · " + service.currentModel
                 case .refresh:
                     let count = try await service.refreshModels()
                     result = count == 0 ? "供应商没有返回可用的模型 ID，已保留手填模型。" : "已获取 \(count) 个模型。"
@@ -151,7 +153,9 @@ private struct AIProviderEditor: View {
     private var origin: String? { try? AIEndpoint(baseURL: draft.baseURL).origin }
     private var draftModels: [String] { AIProvider.uniqueModels(modelsText.components(separatedBy: .newlines)) }
     private var modelChoices: [String] {
-        AIProvider.uniqueModels(draftModels + draft.discoveredModels + [draft.defaultModel, draft.backupModel ?? ""])
+        let favorites = draft.favoriteIDs ?? []
+        let typed = [draft.defaultModel, draft.backupModel ?? ""]
+        return AIProvider.uniqueModels(favorites + draftModels + draft.discoveredModels + typed)
     }
     private var backupSelection: Binding<String> {
         Binding(get: { draft.backupModel ?? "" }, set: { draft.backupModel = $0.isEmpty ? nil : $0 })
@@ -223,6 +227,7 @@ private struct AIProviderEditor: View {
                 Section {
                     modelChooser("从列表选择主模型", selection: $draft.defaultModel, choices: modelChoices, empty: "未设置")
                     wrappedField("手填主模型 ID", text: $draft.defaultModel, placeholder: "模型 ID")
+                    if !draft.defaultModel.aiTrimmed.isEmpty { modelPreferences }
                     modelChooser("从列表选择备用模型", selection: backupSelection,
                                  choices: modelChoices.filter { $0 != draft.defaultModel.aiTrimmed }, empty: "不使用备用模型")
                     wrappedField("手填备用模型 ID（可选）", text: backupSelection, placeholder: "留空表示不启用")
@@ -280,11 +285,25 @@ private struct AIProviderEditor: View {
         }
     }
 
+    private var modelPreferences: some View {
+        let id = draft.defaultModel.aiTrimmed
+        let favorite = draft.favoriteIDs?.contains(id) == true
+        return VStack(alignment: .leading, spacing: 12) {
+            Button(favorite ? "取消模型收藏" : "收藏主模型", systemImage: favorite ? "star.fill" : "star") { draft.star(id) }
+                .buttonStyle(.borderless)
+            wrappedField("模型别名（仅本机）", text: Binding(get: { draft.modelNames?[id] ?? "" }, set: { text in
+                var values = draft.modelNames ?? [:]
+                values[id] = text.isEmpty ? nil : text
+                draft.modelNames = values
+            }), placeholder: "如：日常速记")
+        }
+    }
+
     private func modelChooser(_ label: String, selection: Binding<String>, choices: [String], empty: String) -> some View {
         DisclosureGroup {
             modelOption(empty, value: "", selection: selection)
             ForEach(choices, id: \.self) { model in
-                modelOption(model, value: model, selection: selection)
+                modelOption(draft.modelName(for: model), value: model, selection: selection)
             }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
@@ -301,6 +320,7 @@ private struct AIProviderEditor: View {
         let selected = selection.wrappedValue.aiTrimmed == value
         return Button { selection.wrappedValue = value } label: {
             HStack {
+                if draft.favoriteIDs?.contains(value) == true { Image(systemName: "star.fill").foregroundStyle(.orange) }
                 Text(verbatim: label)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
