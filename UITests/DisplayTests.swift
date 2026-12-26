@@ -35,7 +35,7 @@ final class DisplayTests: XCTestCase {
         let row = app.buttons["openRow"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 6)); row.swipeLeft()
         shot("29-Swipe", app)
-        let later = app.buttons["延期一天"].firstMatch
+        let later = app.buttons["swipePostpone"].firstMatch
         XCTAssertTrue(later.waitForExistence(timeout: 5)); later.tap()
         app.buttons["add"].tap(); shot("30-NewMenu", app, dock: false)
     }

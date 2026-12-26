@@ -21,6 +21,14 @@ enum QuickCaptureInbox {
     nonisolated static let didReceive = Notification.Name("Nianshi.QuickCaptureInbox.didReceive")
     private static var pendingURL: URL?
 
+    static func receive(_ url: URL) {
+        guard url.scheme?.lowercased() == "nianshi", url.user == nil, url.password == nil,
+              url.port == nil, url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/",
+              let name = url.host?.lowercased(), let route = QuickCaptureRoute(rawValue: name) else { return }
+        enqueue(route)
+    }
+
     fileprivate static func enqueue(_ route: QuickCaptureRoute) {
         pendingURL = route.url
         NotificationCenter.default.post(name: didReceive, object: nil)

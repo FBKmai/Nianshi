@@ -56,7 +56,8 @@ enum Deadline {
         if relative && calendar.isDateInToday(date) { day = "今天" }
         else if relative && calendar.isDateInTomorrow(date) { day = "明天" }
         else { day = date.formatted(.dateTime.year(.defaultDigits).month(.defaultDigits).day().locale(Locale(identifier: "zh_CN"))) }
-        return timed ? "\(day) \(date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute()))" : day
+        guard timed else { return day }
+        return day + String(format: " %02d:%02d", calendar.component(.hour, from: date), calendar.component(.minute, from: date))
     }
 }
 

@@ -12,7 +12,7 @@ concurrency:
 jobs:
   native:
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:

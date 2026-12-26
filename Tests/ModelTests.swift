@@ -2,6 +2,13 @@ import XCTest
 @testable import Nianshi
 
 final class ModelTests: XCTestCase {
+    func testTimeLabelsKeepLeadingZeros() throws {
+        let day = Calendar.current.startOfDay(for: .now)
+        for (h, m, label) in [(16, 0, "16:00"), (7, 5, "07:05"), (0, 0, "00:00")] {
+            let date = try XCTUnwrap(Calendar.current.date(bySettingHour: h, minute: m, second: 0, of: day))
+            XCTAssertTrue(Deadline.label(date, timed: true).hasSuffix(label))
+        }
+    }
     func testCountdownAndLate() {
         let now = Date(timeIntervalSince1970: 1700000000)
         XCTAssertEqual(Deadline.remaining(now.addingTimeInterval(3661), timed: true, now: now), "01:01:01")

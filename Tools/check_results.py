@@ -12,4 +12,4 @@ for report, folder in [('summary.json','Screens'), ('wide-summary.json','WideScr
             assert (p/folder/a['exportedFileName']).stat().st_size>10000, name
             shots.append(name[:2])
 print('Captured screens:',sorted(shots))
-assert all(f'{i:02d}' in shots for i in range(1,29)),shots
+assert all(f'{i:02d}' in shots for i in range(1,36)),shots

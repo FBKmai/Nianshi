@@ -18,4 +18,3 @@ for idx in range(0,len(shots),6):
         a=Image.open(f);size=a.size;a.thumbnail((389,595),Image.LANCZOS);x,y=(j%3)*400,(j//3)*630; board.paste(a,(x+(400-a.width)//2,y+20)); d.text((x+10,y+3),name+' '+str(size),fill='black');
     board.save(p/('board%d.png'%(idx//6)))
 print('Screens:',len(shots))
-

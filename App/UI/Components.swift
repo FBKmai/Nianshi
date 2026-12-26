@@ -90,33 +90,29 @@ struct RecordRow: View {
     var active: Bool = false
     let select: () -> Void
     @EnvironmentObject var store: Notebook
-    @State private var swiping: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed = false
     var body: some View {
         rowContent
-            .offset(x: max(-144, min(0, (revealed ? -144 : 0) + swiping)))
+            .offset(x: revealed ? -144 : 0)
             .overlay(alignment: .trailing) {
-                if revealed || swiping < 0 {
-                    HStack(spacing: 0) {
-                        Button { revealed = false; store.postpone(item, days: 1) } label: {
-                            Label("延期一天", systemImage: "clock.arrow.circlepath").frame(width: 72, height: 54).background(Ink.blue)
-                        }.disabled(item.isDone)
-                        Button { revealed = false; store.trash(item) } label: {
-                            Label("移到回收站", systemImage: "trash").frame(width: 72, height: 54).background(.red)
+                if revealed {
+                    HStack(spacing: 2) {
+                        if !item.isDone {
+                            Button { revealed = false; store.postpone(item, days: 1) } label: {
+                                Label("延期一天", systemImage: "clock.arrow.circlepath").frame(width: 68, height: 54).background(Ink.blue)
+                            }.accessibilityIdentifier("swipePostpone")
                         }
+                        Button { revealed = false; store.trash(item) } label: {
+                            Label("移到回收站", systemImage: "trash").frame(width: 68, height: 54).background(.red)
+                        }.accessibilityIdentifier("swipeTrash")
                     }.buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                        .offset(x: max(0, min(144, (revealed ? 0 : 144) + swiping)))
+                        .clipShape(RoundedRectangle(cornerRadius: 16)).transition(.move(edge: .trailing))
                 }
-            }.clipped()
-            .simultaneousGesture(DragGesture(minimumDistance: 22, coordinateSpace: .global)
-                .onChanged { drag in
-                    if abs(drag.translation.width) > 1.5 * abs(drag.translation.height) { swiping = drag.translation.width }
-                }.onEnded { _ in
-                    withAnimation(.snappy(duration: 0.22)) {
-                        if abs(swiping) > 35 { revealed = swiping < 0 }; swiping = 0
-                    }
-                })
+            }.clipped().contentShape(Rectangle())
+            .gesture(RowPan { left in
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { revealed = left }
+            })
     }
     private var rowContent: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -165,5 +161,31 @@ struct RecordRow: View {
                 RecordActions(item: item, close: {})
                 Button("移到回收站", systemImage: "trash", role: .destructive) { store.trash(item) }
             }
+    }
+}
+
+// Let vertical drags stay with ScrollView. A recognized horizontal pan only
+// reveals actions; even a full swipe cannot delete without a separate tap.
+private struct RowPan: UIGestureRecognizerRepresentable {
+    let finish: (Bool) -> Void
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        guard pan.state == .ended else { return }
+        let dx = pan.translation(in: nil).x
+        if abs(dx) >= 30 { finish(dx < 0) }
+    }
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let pan = gesture as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: nil)
+            return abs(v.x) > 1.5 * abs(v.y)
+        }
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
 }

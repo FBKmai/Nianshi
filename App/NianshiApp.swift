@@ -20,6 +20,7 @@ struct NianshiApp: App {
                     actions: { Button("重试") { load() } }
                 } else { ProgressView("正在打开念时…").task { load() } }
             }.tint(Color(uiColor: .systemBlue)).environment(\.locale, Locale(identifier: "zh_CN"))
+                .onOpenURL { QuickCaptureInbox.receive($0) }
         }
     }
     private var theme: ColorScheme? {
@@ -150,7 +151,6 @@ struct Home: View {
         .onChange(of: date) { _, _ in selection = nil }
         .onChange(of: page) { _, _ in selection = nil; search = false; query = ""; showCompleted = false }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clock = Date() }
-        .onOpenURL { url in accept(url) }
         .onReceive(NotificationCenter.default.publisher(for: QuickCaptureInbox.didReceive)) { _ in drain() }
         .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending() } }
         .onChange(of: lockDetailLayout) { _, lock in if lock == nil { drain() } }
@@ -163,6 +163,7 @@ struct Home: View {
     }
     private func accept(_ url: URL) {
         guard url.scheme == "nianshi", ["text", "voice"].contains(url.host ?? "") else { return }
+        if panel == .voice || panel == .quick { return }
         if panel != nil || lockDetailLayout != nil || phase != .active { pendingRoute = url; return }
         if selection != nil { pendingRoute = url; selection = nil; return }
         pendingRoute = nil; panel = url.host == "voice" ? .voice : .quick
