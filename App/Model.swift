@@ -1,0 +1,115 @@
+import Foundation
+import SwiftData
+
+enum EntryKind: String, Codable, CaseIterable, Sendable {
+    case task, idea
+    var label: String { self == .task ? "待办" : "灵感" }
+    var symbol: String { self == .task ? "checkmark.circle" : "lightbulb" }
+}
+
+struct Proposal: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var kind: EntryKind
+    var title: String
+    var note: String = ""
+    var due: Date? = nil
+    var hasTime: Bool = false
+    var reminderMinutes: Int? = nil
+    var subtasks: [String] = []
+    var tags: [String] = []
+    var needsReview: Bool = false
+
+    var cleanedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    func requiresConfirmation(at reference: Date) -> Bool {
+        needsReview || cleanedTitle.isEmpty || (reminderMinutes != nil && due == nil) ||
+        (due.map { Deadline.at($0, timed: hasTime) <= reference } ?? false)
+    }
+}
+
+enum Deadline {
+    static func at(_ date: Date, timed: Bool, calendar: Calendar = .current) -> Date {
+        if timed { return date }
+        let start = calendar.startOfDay(for: date)
+        return calendar.date(byAdding: .day, value: 1, to: start) ?? date
+    }
+
+    static func remaining(_ due: Date, timed: Bool, now: Date, calendar: Calendar = .current) -> String {
+        let delta = at(due, timed: timed, calendar: calendar).timeIntervalSince(now)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due)).day ?? 0
+        if delta <= 0 {
+            if !timed || delta <= -86400 { return "已逾期 \(max(1, -days)) 天" }
+            let minutes = Int(-delta / 60)
+            if minutes == 0 { return "刚刚到期" }
+            return minutes < 60 ? "已逾期 \(minutes) 分钟" : "已逾期 \(minutes / 60) 小时"
+        }
+        if !timed { return days == 0 ? "今天截止" : "还剩 \(days) 天" }
+        if delta >= 86400 { return "还剩 \(Int(delta / 86400)) 天 \(Int(delta / 3600) % 24) 小时" }
+        let seconds = Int(ceil(delta))
+        return String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    }
+
+    static func label(_ date: Date, timed: Bool, relative: Bool = true) -> String {
+        let calendar = Calendar.current
+        let day: String
+        if relative && calendar.isDateInToday(date) { day = "今天" }
+        else if relative && calendar.isDateInTomorrow(date) { day = "明天" }
+        else { day = date.formatted(.dateTime.year(.defaultDigits).month(.defaultDigits).day().locale(Locale(identifier: "zh_CN"))) }
+        return timed ? "\(day) \(date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute()))" : day
+    }
+}
+
+@Model final class Record {
+    @Attribute(.unique) var id: UUID
+    var created: Date
+    var rawKind: String
+    var title: String
+    var note: String
+    var original: String
+    var due: Date?
+    var hasTime: Bool
+    var reminderMinutes: Int?
+    var tags: [String]
+    var subtasks: [String]
+    var checked: [Int]
+    var completedAt: Date?
+    var pinned: Bool
+    var wantsCalendar: Bool
+    var calendarID: String?
+    var syncError: String?
+    var pendingSync: Bool
+    var deletedAt: Date?
+
+    init(_ p: Proposal, source: String = "", link: Bool = false) {
+        id = p.id; created = Date(); rawKind = p.kind.rawValue
+        title = p.cleanedTitle; note = p.note; original = source
+        due = p.due; hasTime = p.due != nil && p.hasTime
+        reminderMinutes = p.reminderMinutes; tags = p.tags; subtasks = p.subtasks
+        checked = []; pinned = false; wantsCalendar = link && p.due != nil
+        pendingSync = link && p.due != nil
+    }
+
+    var kind: EntryKind { EntryKind(rawValue: rawKind) ?? .task }
+    var isDone: Bool { completedAt != nil }
+    var deadline: Date? { due.map { Deadline.at($0, timed: hasTime) } }
+    var shouldLink: Bool { wantsCalendar && due != nil && !isDone && deletedAt == nil }
+    var proposal: Proposal {
+        Proposal(id: id, kind: kind, title: title, note: note, due: due, hasTime: hasTime,
+                 reminderMinutes: reminderMinutes, subtasks: subtasks, tags: tags)
+    }
+    func apply(_ p: Proposal, link: Bool, checks: [Int]) {
+        rawKind = p.kind.rawValue; title = p.cleanedTitle; note = p.note
+        due = p.due; hasTime = due != nil && p.hasTime
+        wantsCalendar = link && due != nil
+        reminderMinutes = p.reminderMinutes; tags = p.tags
+        subtasks = p.subtasks; checked = checks.filter { p.subtasks.indices.contains($0) }
+    }
+    func matches(_ text: String) -> Bool {
+        text.isEmpty || ([title, note, original] + tags + subtasks).contains { $0.localizedCaseInsensitiveContains(text) }
+    }
+}
+
+@Model final class Scratchpad {
+    var text: String
+    var reference: Date
+    init() { text = ""; reference = Date() }
+}

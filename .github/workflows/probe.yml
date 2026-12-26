@@ -1,0 +1,15 @@
+name: Simulator probe
+on: workflow_dispatch
+permissions: {}
+jobs:
+  devices:
+    runs-on: xcode-27
+    timeout-minutes: 5
+    steps:
+      - run: |
+          xcodebuild -version
+          xcrun simctl list devices available
+          xcrun simctl help || true
+          xcrun simctl help io || true
+          xcrun simctl help ui || true
+          command -v xcodegen || true

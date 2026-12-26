@@ -1,0 +1,15 @@
+.DS_Store
+*.xcodeproj/
+DerivedData/
+*.xcuserstate
+*.xcresult
+*.p12
+*.mobileprovision
+*.ipa
+*.env
+.env*
+*.log
+__pycache__/
+Artifacts/
+build/
+Local.*
