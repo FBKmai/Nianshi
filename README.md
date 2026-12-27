@@ -6,6 +6,10 @@
 - [验收方法与已知限制](Docs/Acceptance.md)
 - [当前私有版本](https://github.com/FBKmai/Nianshi/releases/latest) · [构建历史](https://github.com/FBKmai/Nianshi/actions/workflows/ios.yml)
 
+## 桌面语音速记
+
+小号和中号卡片均支持整卡点按。iOS 26+ 优先使用录音 App Intent 与实时活动，必要时打开录音页。独立转写收件箱先保存文字，后台限时整理，蓝色灵感、橙色待办。没有 AI 时按本地规则初分。使用及签名要求见[使用指南](Docs/Guide.md)。
+
 ## 从源码构建
 
 macOS 上使用带 XCUIHinge 的 Xcode 27.3 或更新版。工程由 `project.yml` 生成，无第三方 iOS 运行时 SDK。安装 XcodeGen 后，在项目根目录执行：
@@ -17,6 +21,8 @@ open Nianshi.xcodeproj
 ```
 
 选择 Nianshi scheme。模拟器上可直接 Run。真机需要在主应用和 `NianshiWidget` 两个 target 里选择同一个签名团队，并使用该团队可用的唯一 Bundle ID，扩展 ID 需要保留主应用前缀。更换团队或签名标识可能导致旧数据和密钥无法访问。
+
+**共享摘要**：两端的 App ID 和描述文件须包含同一个 App Group。默认 `NIANSHI_APP_GROUP_ID=group.com.fbkmai.nianshi`。XcodeGen 会生成双方的 entitlements 与 Info.plist，请在 `project.yml` 改组名后重新生成。不要移动原 SwiftData 数据库到组容器。扩展只读取一个摘要文件。
 
 ### 持续集成
 

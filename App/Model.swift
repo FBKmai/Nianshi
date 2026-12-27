@@ -93,6 +93,9 @@ enum CivilDay {
     var priority: Int = 0
     var secondReminderMinutes: Int?
     var sourceDate: Date?
+    // Only recordings made from the Home Screen may appear in its snapshot.
+    var widgetBatch: UUID?
+    var widgetOrder: Int?
     var hasTime: Bool
     var reminderMinutes: Int?
     var tags: [String]
@@ -143,4 +146,23 @@ enum CivilDay {
     var text: String
     var reference: Date
     init() { text = ""; reference = Date() }
+}
+
+/// Never append a new widget recording to an existing draft or send that draft
+/// to a provider. Only the app has access to this inbox.
+@Model final class VoiceMemo {
+    @Attribute(.unique) var id: UUID
+    var reference: Date
+    var text: String
+    var problem: String?
+    var suggestionData: Data?
+
+    init(text: String, reference: Date) {
+        id = UUID(); self.text = text; self.reference = reference
+    }
+
+    var suggestions: [Proposal] {
+        guard let suggestionData else { return [] }
+        return (try? JSONDecoder().decode([Proposal].self, from: suggestionData)) ?? []
+    }
 }

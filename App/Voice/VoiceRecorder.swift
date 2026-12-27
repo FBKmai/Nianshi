@@ -37,7 +37,11 @@ nonisolated enum VoiceStartFailure: Error {
 @MainActor
 final class VoiceRecorder: ObservableObject {
     @Published var transcript = ""
-    @Published var isRecording = false
+    var didStop: VoiceAction?
+    var finishOnBackground = false
+    @Published var isRecording = false {
+        didSet { if oldValue && !isRecording { didStop?() } }
+    }
     @Published var isStarting = false
     @Published var errorMessage: String?
     @Published var level: Double = 0
@@ -82,7 +86,9 @@ final class VoiceRecorder: ObservableObject {
     private let environment: Environment
     private var take: Take?
 
-    convenience init() { self.init(environment: Self.systemEnvironment) }
+    convenience init(liveActivity: Bool = false) {
+        self.init(environment: Self.systemEnvironment(liveActivity: liveActivity))
+    }
 
     init(environment: Environment) { self.environment = environment }
 
@@ -225,7 +231,7 @@ final class VoiceRecorder: ObservableObject {
         case .mediaServicesChanged:
             beginDrain(active, reason: "系统音频服务已中断。")
         case .backgrounded:
-            beginDrain(active, reason: "念时进入后台，录音已停止。")
+            beginDrain(active, reason: finishOnBackground ? nil : "念时进入后台，录音已停止。")
         }
     }
 
@@ -265,16 +271,16 @@ final class VoiceRecorder: ObservableObject {
         if level != 0 { level = 0 }
     }
 
-    private static var systemEnvironment: Environment {
+    private static func systemEnvironment(liveActivity: Bool) -> Environment {
         Environment(
             requestMicrophone: { await AVAudioApplication.requestRecordPermission() },
             requestSpeech: { await requestSpeechAuthorization() },
             makeCapture: { id in
-                guard UIApplication.shared.applicationState != .background else { throw VoiceStartFailure.background }
+                guard liveActivity || UIApplication.shared.applicationState != .background else { throw VoiceStartFailure.background }
                 guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
                       recognizer.isAvailable else { throw VoiceStartFailure.recognizerUnavailable }
                 guard VoiceRun.audioOwner == nil else { throw VoiceStartFailure.microphoneInUse }
-                return VoiceRun(id: id, recognizer: recognizer)
+                return VoiceRun(id: id, recognizer: recognizer, liveActivity: liveActivity)
             },
             schedule: { delay, action in
                 let task = Task { @MainActor in
@@ -338,7 +344,9 @@ private final class VoiceRun: VoiceCapture {
     private var tappedNode: AVAudioInputNode?
     private var observers: [NSObjectProtocol] = []
 
-    init(id: UUID, recognizer: SFSpeechRecognizer) {
+    private let liveActivity: Bool
+    init(id: UUID, recognizer: SFSpeechRecognizer, liveActivity: Bool) {
+        self.liveActivity = liveActivity
         self.id = id
         self.recognizer = recognizer
         let local = recognizer.supportsOnDeviceRecognition
@@ -375,9 +383,11 @@ private final class VoiceRun: VoiceCapture {
             Self.observe(AVAudioSession.routeChangeNotification, object: audio, receive: receive) { _ in .routeChanged },
             Self.observe(.AVAudioEngineConfigurationChange, object: engine, receive: receive) { _ in .configurationChanged },
             Self.observe(AVAudioSession.mediaServicesWereLostNotification, receive: receive) { _ in .mediaServicesChanged },
-            Self.observe(AVAudioSession.mediaServicesWereResetNotification, receive: receive) { _ in .mediaServicesChanged },
-            Self.observe(UIApplication.didEnterBackgroundNotification, receive: receive) { _ in .backgrounded }
+            Self.observe(AVAudioSession.mediaServicesWereResetNotification, receive: receive) { _ in .mediaServicesChanged }
         ]
+        if !liveActivity {
+            observers.append(Self.observe(UIApplication.didEnterBackgroundNotification, receive: receive) { _ in .backgrounded })
+        }
 
         recognizer.queue = .main
         task = recognizer.recognitionTask(with: request, resultHandler: Self.recognitionHandler(receive))

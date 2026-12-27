@@ -7,12 +7,17 @@ settings:
   base:
     SWIFT_VERSION: '5.0'
     TARGETED_DEVICE_FAMILY: '1,2'
-    CURRENT_PROJECT_VERSION: '1'
+    CURRENT_PROJECT_VERSION: '2'
     MARKETING_VERSION: '1.0'
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     SWIFT_EMIT_LOC_STRINGS: YES
     GENERATE_INFOPLIST_FILE: YES
     CODE_SIGN_STYLE: Automatic
+    # 自签：在同一团队为 App 和扩展启用同一个 App Group，更新两份描述文件。
+    # 修改此值后重新生成工程，或构建时传 xcodebuild ... NIANSHI_APP_GROUP_ID=group.example.nianshi。
+    # 重签 IPA 若更换组，签名前同步修改两份 Info.plist 的 NianshiAppGroupID 和双方的
+    # com.apple.security.application-groups，先签扩展再签 App。无权限时移除双方的组授权，快照停用。
+    NIANSHI_APP_GROUP_ID: group.com.fbkmai.nianshi
 targets:
   Nianshi:
     type: application
@@ -23,10 +28,18 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.fbkmai.nianshi
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) NIANSHI_APP
+    entitlements:
+      path: build/App.entitlements
+      properties:
+        com.apple.security.application-groups: ['$(NIANSHI_APP_GROUP_ID)']
     info:
       path: build/App-Info.plist
       properties:
+        NianshiAppGroupID: $(NIANSHI_APP_GROUP_ID)
         CFBundleDisplayName: 念时
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [audio]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleURLTypes:
@@ -50,9 +63,14 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.fbkmai.nianshi.quick
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
+    entitlements:
+      path: build/Widget.entitlements
+      properties:
+        com.apple.security.application-groups: ['$(NIANSHI_APP_GROUP_ID)']
     info:
       path: build/Widget-Info.plist
       properties:
+        NianshiAppGroupID: $(NIANSHI_APP_GROUP_ID)
         CFBundleDisplayName: 念时速记
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

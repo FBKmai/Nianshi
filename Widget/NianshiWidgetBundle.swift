@@ -6,6 +6,7 @@ struct NianshiWidgetBundle: WidgetBundle {
     var body: some Widget {
         NianshiQuickCaptureWidget()
         NianshiVoiceControl()
+        RecordingLiveActivity()
     }
 }
 

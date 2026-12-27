@@ -2,6 +2,18 @@ import SwiftUI
 import SwiftData
 
 @MainActor final class Notebook: ObservableObject {
+    // An intent can launch the app without a scene. The UI needs to use the
+    // same main context when the user subsequently opens the app.
+    private static var live: Notebook?
+    static func current() throws -> Notebook {
+        if let live { return live }
+        let book = try Notebook()
+        live = book
+        WidgetRecorder.endAbandonedActivities()
+        book.publishVoiceSnapshot()
+        return book
+    }
+
     let container: ModelContainer
     let calendar = CalendarSync()
     let ai: AIService
@@ -9,13 +21,27 @@ import SwiftData
     @Published private(set) var records: [Record]
     @Published var error: String?
     @Published private(set) var undoIDs: [UUID] = []
+    @Published var voiceMemos: [VoiceMemo] = []
+    @Published var voiceJobs: [UUID: VoiceJob] = [:]
+    lazy var widgetRecorder = WidgetRecorder(store: self)
+    var widgetRecordingSince: Date?
+    var widgetFinishingSince: Date?
+    var voiceParserOverride: VoiceParser?
+    var reviewEveryVoice: () -> Bool = { UserDefaults.standard.bool(forKey: "reviewAll") }
+    var snapshotSink: ((CaptureSnapshot) -> Bool)?
+    var hideWidgetTitle = false
+    var widgetSaveFailedAt: Date?
+    var lastSnapshot: CaptureSnapshot?
     private var working: Set<UUID> = []
     private var dirty: Set<UUID> = []
     private var context: ModelContext { container.mainContext }
 
     init(preview: Bool = false, sample: Bool = false, databaseURL: URL? = nil) throws {
-        let db = try ModelContainer(for: Record.self, Scratchpad.self,
-                                    configurations: databaseURL.map { ModelConfiguration(url: $0) } ?? ModelConfiguration(isStoredInMemoryOnly: preview))
+        // App Groups must not move the existing SwiftData store out of the
+        // private app container or share the database with the extension.
+        let config = databaseURL.map { ModelConfiguration(url: $0) }
+            ?? ModelConfiguration(isStoredInMemoryOnly: preview, groupContainer: .none)
+        let db = try ModelContainer(for: Record.self, Scratchpad.self, VoiceMemo.self, configurations: config)
         container = db
         #if DEBUG
         ai = preview ? (ScenarioTransport.makeService() ?? AIService()) : AIService()
@@ -64,6 +90,11 @@ import SwiftData
         #endif
         try context.save()
         records = try context.fetch(FetchDescriptor<Record>(sortBy: [SortDescriptor(\Record.created, order: .reverse)]))
+        voiceMemos = try context.fetch(FetchDescriptor<VoiceMemo>(sortBy: [SortDescriptor(\VoiceMemo.reference, order: .reverse)]))
+        if !preview && databaseURL == nil {
+            hideWidgetTitle = UserDefaults.standard.bool(forKey: "hideWidgetTitle")
+            snapshotSink = Self.writeVoiceSnapshot
+        }
     }
 
     var visible: [Record] { records.filter { $0.deletedAt == nil && $0.archivedAt == nil } }
@@ -83,22 +114,32 @@ import SwiftData
     }
 
     @discardableResult func insert(_ proposals: [Proposal], source: String, links: [Bool],
-                                   clearDraft: Bool = false, allowUndo: Bool = false, checks: [[Int]] = []) -> Bool {
+                                   clearDraft: Bool = false, allowUndo: Bool = false, checks: [[Int]] = [],
+                                   voiceMemo: VoiceMemo? = nil) -> Bool {
         guard !proposals.isEmpty, !proposals.contains(where: { $0.cleanedTitle.isEmpty }) else { return false }
         // Do not upsert a second copy if a sheet or a retry commits the same batch twice.
         let keys = Set(proposals.map(\.id))
         guard keys.count == proposals.count, !records.contains(where: { keys.contains($0.id) }) else { return false }
         if clearDraft && draft.text.trimmingCharacters(in: .whitespacesAndNewlines) != source { return false }
+        if let voiceMemo {
+            guard !clearDraft, voiceMemos.contains(where: { $0 === voiceMemo }), voiceMemo.text == source else { return false }
+        }
         let additions = proposals.enumerated().map { i, p in
             let item = Record(p, source: source, link: links.indices.contains(i) && links[i])
             if clearDraft { item.sourceDate = draft.reference }
+            if let voiceMemo {
+                item.sourceDate = voiceMemo.reference; item.widgetBatch = voiceMemo.id; item.widgetOrder = i
+            }
             if checks.indices.contains(i) { item.checked = checks[i] }
             return item
         }
         for record in additions { context.insert(record) }
         if clearDraft { draft.text = "" }
+        if let voiceMemo { context.delete(voiceMemo) }
         guard persist() else { return false }
+        if let voiceMemo { voiceMemos.removeAll { $0 === voiceMemo } }
         records.insert(contentsOf: additions, at: 0)
+        if voiceMemo != nil { publishVoiceSnapshot() }
         if allowUndo { undoIDs = additions.map(\.id) }
         additions.filter(\.shouldLink).forEach { sync($0) }
         return true
@@ -109,7 +150,7 @@ import SwiftData
         guard let first = items.first else { clearUndo(); return }
         if draft.text.isEmpty { draft.text = first.original; draft.reference = first.sourceDate ?? first.created }
         items.forEach { $0.deletedAt = Date(); $0.pendingSync = $0.calendarID != nil || working.contains($0.id) }
-        if persist() { clearUndo(); items.filter(\.pendingSync).forEach { sync($0) } }
+        if persist() { clearUndo(); publishVoiceSnapshot(); items.filter(\.pendingSync).forEach { sync($0) } }
     }
     func clearUndo() { undoIDs = [] }
 
@@ -120,7 +161,7 @@ import SwiftData
     func archive(_ item: Record) { item.archivedAt = item.archivedAt == nil ? Date() : nil; commit(item) }
     func convert(_ item: Record) {
         item.rawKind = (item.kind == .idea ? EntryKind.task : EntryKind.idea).rawValue
-        persist()
+        if persist(), item.widgetBatch != nil { publishVoiceSnapshot() }
     }
     func postpone(_ item: Record, days: Int) {
         var draft = item.proposal
@@ -143,7 +184,9 @@ import SwiftData
     func commit(_ item: Record) {
         item.pendingSync = item.shouldLink || item.calendarID != nil || working.contains(item.id)
         if !item.pendingSync { item.syncError = nil }
-        if persist(), item.pendingSync { sync(item) }
+        guard persist() else { return }
+        if item.widgetBatch != nil { publishVoiceSnapshot() }
+        if item.pendingSync { sync(item) }
     }
     func retryPending() {
         guard calendar.isEnabled else { return }

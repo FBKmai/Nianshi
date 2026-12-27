@@ -187,11 +187,7 @@ struct CaptureSheet: View {
                 let parsed = try await ai.parse(raw, now: reference)
                 try Task.checkCancellation()
                 guard !parsed.isEmpty else { message = "没有提取出事项，请补充内容。"; return }
-                let edits = parsed.map { p in
-                    var value = p
-                    if value.due != nil && value.reminderMinutes == nil { value.reminderMinutes = store.calendar.defaultReminderMinutes }
-                    return EditBuffer(value: value, link: value.due != nil && store.calendar.isEnabled)
-                }
+                let edits = store.voiceEdits(parsed)
                 let now = Date()
                 let checkIDs = Set(parsed.filter { reviewAll || $0.requiresConfirmation(at: now) || ($0.reminderMinutes != nil && !store.calendar.isEnabled) }.map(\.id))
                 if !checkIDs.isEmpty {

@@ -1,16 +1,24 @@
 from zipfile import ZipFile
 from pathlib import Path
-import sys, plistlib
+import sys, plistlib, json
 ipa = ZipFile(sys.argv[1]); assert ipa.testzip() is None
 main = 'Payload/Nianshi.app/'
+groups = set()
 for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念时速记')]:
     info = plistlib.loads(ipa.read(path+'Info.plist'))
     assert info['CFBundleDisplayName'] == name
     code = ipa.read(path+info['CFBundleExecutable'])
     assert len(code)>100000 and b'ScenarioTransport' not in code
-    assert path+'Metadata.appintents/extract.actionsdata' in ipa.namelist()
+    group = info['NianshiAppGroupID']
+    assert group.startswith('group.') and '$' not in group
+    groups.add(group)
+    actions = json.loads(ipa.read(path+'Metadata.appintents/extract.actionsdata'))['actions']
+    required = {'QuickCaptureIntent', 'WidgetVoiceIntent', 'FinishWidgetRecordingIntent'}
+    assert required.issubset(actions), (path, required.difference(actions))
     if path == main:
         assert 'CFBundleIcons' in info
+        assert info['NSSupportsLiveActivities'] is True and 'audio' in info['UIBackgroundModes']
         assert all('NS'+p+'UsageDescription' in info for p in ['CalendarsFullAccess','CalendarsWriteOnlyAccess','Microphone','SpeechRecognition'])
     print(info['CFBundleIdentifier'],info['DTSDKName'],len(code))
+assert len(groups) == 1, 'App and widget group identifiers disagree'
 assert not any(i.endswith(('Scenario.json','.p12','.mobileprovision','.swift')) for i in ipa.namelist())

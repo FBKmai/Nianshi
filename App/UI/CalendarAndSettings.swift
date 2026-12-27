@@ -64,6 +64,7 @@ struct Preferences: View {
     @Environment(\.dismiss) var dismiss
     @AppStorage("endOnPause") private var endOnPause = true
     @AppStorage("reviewAll") private var review = false
+    @AppStorage("hideWidgetTitle") private var hideWidgetTitle = false
     @AppStorage("appearance") private var appearance = 0
     @State private var unlink: Record?
     var body: some View {
@@ -114,11 +115,27 @@ struct Preferences: View {
     }
     var shortcutHelp: some View {
         List {
-            Section("轻点背面") {
-                Text("打开系统「快捷指令」，新建指令，添加念时的「打开念时速记」操作，选择语音，保存。再到「设置 → 辅助功能 → 触控 → 轻点背面」，选轻点两下并绑定该指令。")
+            Section("桌面小组件") {
+                Text("长按主屏幕空白处，选择「编辑」→「添加小组件」，搜索「念时速记」。小号和中号都能点整张卡片录音。")
+                Text("首次使用请允许麦克风、语音识别和实时活动。说完再点一次，或在实时活动点「完成」。默认停顿 4 秒自动结束。")
+                Label("灵感 · 蓝色", systemImage: "lightbulb.fill").foregroundStyle(.blue)
+                Label("待办 · 橙色", systemImage: "checklist").foregroundStyle(.orange)
+                Toggle("隐藏桌面摘要", isOn: $hideWidgetTitle)
+                    .onChange(of: hideWidgetTitle) { _, hidden in
+                        store.hideWidgetTitle = hidden
+                        store.publishVoiceSnapshot()
+                    }
+                Text("桌面默认显示分类和简短标题，短句可能完整显示。无需等整理完成；如需核对或重试，请在念时首页处理。")
+                if !CaptureSnapshotStore.isAvailable {
+                    Label("当前无法共享摘要。请检查 App 和扩展是否签入同一个 App Group。", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
             }
-            Section("锁屏与控制中心") { Text("编辑锁屏或控制中心，添加「念时 · 语音速记」控件。也可以添加念时桌面小组件，或对 Siri 说「用念时语音速记」。") }
-            Section("权限") { Text("首次录音需要麦克风与语音识别权限。锁屏时系统可能需要先解锁。若上次仍有草稿，会先打开它，不会自动覆盖或发送。") }
+            Section("语音和隐私") {
+                Text("桌面录音不占用文字草稿。已配置 AI 时仅发送本次转写文字；未配置时用本地规则初分。实时活动不展示原文。")
+                Text("系统不允许直接录音时，会先打开录音页。锁屏时可能需要解锁。")
+            }
+            Section("其他入口") { Text("控制中心或锁屏中可添加「念时 · 语音速记」控件。也可以对 Siri 说「用念时语音速记」。") }
         }.navigationTitle("快捷入口")
     }
 }

@@ -340,6 +340,162 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
+    func testWidgetStopTokenFinishesOnceAndExpiredReplyCannotReplaceTranscript() async throws {
+        let rig = VoiceRig()
+        let store = try Notebook(preview: true)
+        let widget = store.widgetRecorder
+        var snapshots: [CaptureSnapshot] = []
+        store.snapshotSink = { snapshots.append($0); return true }
+        let gate = VoicePermissionGate()
+        var requests: [String] = []
+        store.voiceParserOverride = { text, _ in
+            requests.append(text)
+            guard requests.count == 1 else { XCTFail("Duplicate submission"); return [] }
+            // Simulate a provider that delivers a result even after cancellation.
+            _ = await gate.wait()
+            return [Proposal(kind: .task, title: "过期回调", needsReview: true)]
+        }
+
+        await widget.start(rig.recorder)
+        let input = try XCTUnwrap(rig.inputs.last)
+        let recording = try XCTUnwrap(snapshots.last)
+        XCTAssertEqual(recording.phase, .recording)
+        XCTAssertEqual(store.widgetRecordingSince, recording.date)
+        input.words("明天交", at: 1)
+        widget.finishIfCurrent(WidgetVoiceRoute.token(recording.date.addingTimeInterval(-1)))
+        XCTAssertEqual(widget.phase, .listening)
+        XCTAssertTrue(rig.recorder.isRecording)
+        XCTAssertEqual(input.endAudioCalls, 0)
+
+        let ended = XCTestExpectation(description: "widget sent EOF")
+        input.onEndAudio = { ended.fulfill() }
+        let token = WidgetVoiceRoute.token(recording.date)
+        widget.finishIfCurrent(token)
+        XCTAssertEqual(widget.phase, .finishing)
+        widget.finishIfCurrent(token)
+        widget.finish()
+        await waitFor([ended])
+        XCTAssertFalse(rig.recorder.isRecording)
+        input.words("明天交报告。", at: 2, final: true)
+        input.words("重复的最终结果", at: 3, final: true)
+        await waitFor([gate.waiting])
+        defer { gate.reply(false) }
+        widget.finishIfCurrent(token)
+        XCTAssertEqual(widget.phase, .submitted)
+        XCTAssertNil(store.widgetRecordingSince)
+        XCTAssertEqual(input.endAudioCalls, 1)
+        XCTAssertEqual(input.closeCalls, [false])
+        XCTAssertEqual(requests, ["明天交报告。"])
+        XCTAssertEqual(store.voiceMemos.count, 1)
+        let memo = try XCTUnwrap(store.voiceMemos.first)
+        XCTAssertEqual(memo.reference, recording.date)
+        let id = memo.id
+        let job = try XCTUnwrap(store.voiceJobs[id]?.task)
+        store.expireVoice(id)
+        gate.reply(true)
+        await job.value
+
+        XCTAssertEqual(snapshots.map(\.phase), [.recording, .processing, .failed])
+        XCTAssertTrue(store.processingVoiceIDs.isEmpty)
+        XCTAssertEqual(store.voiceMemos.map(\.text), ["明天交报告。"])
+        XCTAssertNotNil(store.voiceMemos.first?.problem)
+        XCTAssertTrue(store.voiceMemos.first?.suggestions.isEmpty == true)
+        XCTAssertTrue(store.records.isEmpty)
+    }
+
+    @MainActor
+    func testWidgetCancelIgnoresOldCallbacksDuringTheNextTake() async throws {
+        let rig = VoiceRig()
+        let store = try widgetStoreWithoutParsing()
+        let widget = store.widgetRecorder
+        await widget.start(rig.recorder)
+        let first = try XCTUnwrap(rig.inputs.last)
+        first.words("取消这条", at: 1)
+        widget.cancel()
+        XCTAssertEqual(widget.phase, .idle)
+        XCTAssertNil(store.widgetRecordingSince)
+        XCTAssertEqual(store.lastSnapshot?.phase, .idle)
+        XCTAssertEqual(first.closeCalls, [true])
+        XCTAssertTrue(rig.recorder.transcript.isEmpty)
+
+        await widget.start(rig.recorder)
+        let second = try XCTUnwrap(rig.inputs.last)
+        second.words("第二条", at: 1)
+        first.words("迟到的原文", at: 2, final: true)
+        first.emit(.interrupted)
+        rig.clock.fire(0, evenIfCancelled: true)
+        XCTAssertEqual(widget.phase, .listening)
+        XCTAssertEqual(rig.recorder.transcript, "第二条")
+        XCTAssertEqual(second.endAudioCalls, 0)
+        widget.cancel()
+        XCTAssertTrue(store.voiceMemos.isEmpty)
+        XCTAssertTrue(store.records.isEmpty)
+    }
+
+    @MainActor
+    func testWidgetInterruptionSubmitsFinalWordsForManualReview() async throws {
+        let rig = VoiceRig()
+        let store = try widgetStoreWithoutParsing()
+        let widget = store.widgetRecorder
+        await widget.start(rig.recorder)
+        let input = try XCTUnwrap(rig.inputs.last)
+        input.words("晚上去", at: 1)
+        input.emit(.interrupted)
+        XCTAssertEqual(widget.phase, .finishing)
+        input.words("晚上去取快递。", at: 2, final: true)
+        await waitForWidgetSubmission(widget)
+
+        XCTAssertEqual(input.endAudioCalls, 1)
+        XCTAssertEqual(input.closeCalls, [false])
+        XCTAssertEqual(store.voiceMemos.map(\.text), ["晚上去取快递。"])
+        XCTAssertTrue(store.voiceMemos.first?.problem?.contains("中断") == true)
+        XCTAssertEqual(store.lastSnapshot?.phase, .failed)
+        XCTAssertNil(store.widgetRecordingSince)
+    }
+
+    @MainActor
+    func testWidgetFinalTimeoutKeepsPartialDespiteLateRecognition() async throws {
+        let rig = VoiceRig()
+        let store = try widgetStoreWithoutParsing()
+        let widget = store.widgetRecorder
+        await widget.start(rig.recorder)
+        let input = try XCTUnwrap(rig.inputs.last)
+        input.words("保留部分原文", at: 1)
+        let ended = XCTestExpectation(description: "widget waiting for final words")
+        input.onEndAudio = { ended.fulfill() }
+        widget.finish()
+        await waitFor([ended])
+        XCTAssertEqual(rig.clock.pendingDelays, [.seconds(6)])
+        rig.clock.fire(1)
+        input.words("超时后才返回的结果", at: 2, final: true)
+        await waitForWidgetSubmission(widget)
+
+        XCTAssertEqual(input.closeCalls, [true])
+        XCTAssertEqual(store.voiceMemos.map(\.text), ["保留部分原文"])
+        XCTAssertTrue(store.voiceMemos.first?.problem?.contains("超时") == true)
+        XCTAssertEqual(store.lastSnapshot?.phase, .failed)
+        XCTAssertNil(store.widgetRecordingSince)
+    }
+
+    @MainActor
+    private func widgetStoreWithoutParsing() throws -> Notebook {
+        let store = try Notebook(preview: true)
+        store.voiceParserOverride = { _, _ in
+            XCTFail("Cancelled or interrupted recordings must not be sent for classification")
+            return []
+        }
+        return store
+    }
+
+    @MainActor
+    private func waitForWidgetSubmission(_ widget: WidgetRecorder) async {
+        let submitted = XCTestExpectation(description: "widget submitted transcript")
+        let observation = widget.$phase.filter { $0 == .submitted }.prefix(1).sink { _ in submitted.fulfill() }
+        await waitFor([submitted])
+        observation.cancel()
+    }
+
+    @MainActor
     private func waitFor(_ expectations: [XCTestExpectation], file: StaticString = #filePath, line: UInt = #line) async {
         let result = await XCTWaiter.fulfillment(of: expectations, timeout: 5)
         XCTAssertEqual(result, .completed, "Unmet expectations: \(expectations.map(\.expectationDescription))",

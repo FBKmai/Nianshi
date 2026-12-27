@@ -48,10 +48,12 @@ struct NianshiApp: App {
     private func load() {
         do {
             #if DEBUG
-            store = try Notebook(preview: args.contains("-UITest"), sample: args.contains("-sample"))
-            #else
-            store = try Notebook()
+            if args.contains("-UITest") {
+                store = try Notebook(preview: true, sample: args.contains("-sample"))
+                return
+            }
             #endif
+            store = try Notebook.current()
         } catch { failed = true }
     }
 }
@@ -68,7 +70,7 @@ enum Page: String, CaseIterable, Identifiable {
 }
 
 private enum Panel: String, Identifiable {
-    case new, quick, voice, settings
+    case new, quick, voice, widgetVoice, settings
     var id: String { rawValue }
 }
 
@@ -150,6 +152,7 @@ struct Home: View {
         .sheet(item: $panel, onDismiss: drain) { mode in
             switch mode {
             case .settings: Preferences()
+            case .widgetVoice: WidgetVoiceSheet(session: store.widgetRecorder)
             case .voice, .quick: CaptureSheet(ai: store.ai, voice: mode == .voice)
             case .new:
                 Editor(new: Proposal(kind: page == .ideas ? .idea : .task, title: "", due: page == .calendar ? date : nil,
@@ -161,7 +164,7 @@ struct Home: View {
         .onChange(of: page) { _, _ in selection = nil; search = false; query = ""; showCompleted = false }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clock = Date() }
         .onReceive(NotificationCenter.default.publisher(for: QuickCaptureInbox.didReceive)) { _ in drain() }
-        .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending() } }
+        .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending(); store.publishVoiceSnapshot() } }
         .onChange(of: lockDetailLayout) { _, lock in if lock == nil { drain() } }
         .onChange(of: selection) { _, id in if id == nil { drain() } }
         .onAppear { drain(); store.retryPending() }
@@ -171,11 +174,12 @@ struct Home: View {
         } message: { Text(store.error ?? "") }
     }
     private func accept(_ url: URL) {
-        guard url.scheme == "nianshi", ["text", "voice"].contains(url.host ?? "") else { return }
-        if panel == .voice || panel == .quick { return }
+        let widget = url == WidgetVoiceRoute.url
+        guard widget || (url.scheme == "nianshi" && ["text", "voice"].contains(url.host ?? "")) else { return }
+        if panel == .widgetVoice || (!widget && (panel == .voice || panel == .quick)) { return }
         if panel != nil || lockDetailLayout != nil || phase != .active { pendingRoute = url; return }
         if selection != nil { pendingRoute = url; selection = nil; return }
-        pendingRoute = nil; panel = url.host == "voice" ? .voice : .quick
+        pendingRoute = nil; panel = widget ? .widgetVoice : (url.host == "voice" ? .voice : .quick)
     }
     private func drain() { if let url = QuickCaptureInbox.shared.takePendingURL() ?? pendingRoute { accept(url) } }
     private func mainPane(wide: Bool, active: UUID?, contents: [Record]) -> some View {
@@ -193,6 +197,7 @@ struct Home: View {
                         } else if page == .calendar {
                             MonthGrid(date: $date, entries: store.visible)
                         }
+                        WidgetMemoList()
                         if !store.draft.text.isEmpty {
                             Button { panel = .quick } label: { Label("继续上次的速记", systemImage: "doc.text").font(.subheadline.bold()).surface(13) }
                                 .accessibilityIdentifier("draft")

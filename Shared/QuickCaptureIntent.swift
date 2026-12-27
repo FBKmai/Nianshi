@@ -25,6 +25,11 @@ final class QuickCaptureInbox {
     private var pendingURL: URL?
 
     func receive(_ url: URL) {
+        if url.absoluteString == WidgetVoiceRoute.url.absoluteString {
+            pendingURL = WidgetVoiceRoute.url
+            center.post(name: Self.didReceive, object: nil)
+            return
+        }
         guard url.scheme?.lowercased() == "nianshi", url.user == nil, url.password == nil,
               url.port == nil, url.query == nil, url.fragment == nil,
               url.path.isEmpty || url.path == "/",
