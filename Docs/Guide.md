@@ -2,7 +2,7 @@
 
 ## 1. 安装或重签
 
-1. 用有权限的 GitHub 账号打开 [私有发布页](https://github.com/FBKmai/Nianshi/releases/latest)，下载 `Nianshi-unsigned.ipa`、`SHA256.txt`。也可以用交付目录中的本机副本。不要把整个 Actions 下载的 ZIP 当成 IPA。
+1. 打开 [GitHub 发布页](https://github.com/FBKmai/Nianshi/releases/latest)，下载 `Nianshi-unsigned.ipa`、`SHA256.txt`。也可以用交付目录中的本机副本。不要把整个 Actions 下载的 ZIP 当成 IPA。
 2. Windows PowerShell 用 `Get-FileHash .\Nianshi-unsigned.ipa -Algorithm SHA256` 与随包摘要比对。IPA 需要重签，不能直接从“文件”里点开安装。
 3. 使用你信任的**本地** iOS 签名工具和有效的 Apple 开发证书、私钥、与设备匹配的描述文件。选择保留 App Extensions，分别给扩展和主程序匹配描述文件。若改标识，主程序如 `你的前缀.nianshi`，扩展如 `你的前缀.nianshi.quick`，同一团队，先签扩展再签主程序。不要把 Apple ID 密码、证书或私钥发给在线代签站。
 4. 安装已签名的 IPA；开发签名如遇系统提示，按提示启用开发者模式及信任开发者。若签名方式会删除扩展，App 的桌面、锁屏和控制中心入口将不可用。可改用 Xcode 的自动签名方式，见 README。

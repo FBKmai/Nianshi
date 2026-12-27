@@ -4,7 +4,7 @@
 
 - [安装、设置与快捷入口](Docs/Guide.md)
 - [验收方法与已知限制](Docs/Acceptance.md)
-- [当前私有版本](https://github.com/FBKmai/Nianshi/releases/latest) · [构建历史](https://github.com/FBKmai/Nianshi/actions/workflows/ios.yml)
+- [最新发布版本](https://github.com/FBKmai/Nianshi/releases/latest) · [构建历史](https://github.com/FBKmai/Nianshi/actions/workflows/ios.yml)
 
 ## 桌面语音速记
 
