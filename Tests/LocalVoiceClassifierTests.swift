@@ -50,6 +50,17 @@ final class LocalVoiceClassifierTests: XCTestCase {
         }
     }
 
+    func testInternalLineBreaksRequireReviewButOuterWhitespaceDoesNot() throws {
+        for separator in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {
+            let text = "待办：买牛奶" + separator + "给妈妈打电话"
+            let proposal = try XCTUnwrap(LocalVoiceClassifier.classify(text))
+            XCTAssertTrue(proposal.needsReview)
+            XCTAssertTrue(proposal.title.contains("给妈妈打电话"))
+        }
+        let single = try XCTUnwrap(LocalVoiceClassifier.classify("\n待办：买牛奶\r\n"))
+        XCTAssertFalse(single.needsReview)
+    }
+
     func testLongInputIsNotSilentlyShortenedAndAccepted() throws {
         let text = "记得" + String(repeating: "整理照片", count: 12)
         let proposal = try XCTUnwrap(LocalVoiceClassifier.classify(text))

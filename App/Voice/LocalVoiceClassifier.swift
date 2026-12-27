@@ -10,7 +10,7 @@ enum LocalVoiceClassifier {
 
     // 只识别核对信号，不拆条、不解释口误，也不推算日期或提醒。
     private static let reviewSignals = [
-        #"[，,。.!！?？；;、\r\n]|然后|还[有要]|另外|顺便|再|同时|以及|和|并且|或者"#,
+        #"[，,。.!！?？；;、]|然后|还[有要]|另外|顺便|再|同时|以及|和|并且|或者"#,
         #"不|没|别|取消|算了|改[成为]|还是|可能|也许|已经|了|[吗呢吧]$|^[这那]个(事情?)?$|待办|灵感|想法|记得|我要|我想到"#,
         #"提醒|闹钟|日历|日程|截止|提前|稍后|待会|等会|下班|[今明昨后前][天早晚年]|早上|[上中下]午|晚上|凌晨"#,
         #"星期|礼拜|[本这上下每]个?[周月]|周[一二三四五六日天末]|月底|每天|每年"#,
@@ -29,7 +29,8 @@ enum LocalVoiceClassifier {
         let body = cue.map { String(spoken[$0.upperBound...]) } ?? spoken
         let confident = (2...titleLimit).contains(body.count) &&
             (cue != nil || body.range(of: action, options: .regularExpression) != nil)
-        let needsReview = !confident || reviewSignals.contains {
+        // Check boundaries in the original take before any cue can consume whitespace.
+        let needsReview = raw.contains(where: \.isNewline) || !confident || reviewSignals.contains {
             body.range(of: $0, options: .regularExpression) != nil
         }
         let title = String((body.isEmpty ? raw : body).prefix(titleLimit))
