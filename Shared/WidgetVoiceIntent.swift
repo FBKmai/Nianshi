@@ -1,6 +1,15 @@
 import AppIntents
 import Foundation
 
+// Appearance belongs to each widget, but the device has only one microphone.
+nonisolated enum CaptureAssistant: String, AppEnum, Codable {
+    case bridget = "Bridget", alf = "Alf", wanzhou = "Wanzhou"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "桌面助手"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .bridget: "Bridget", .alf: "阿芙", .wanzhou: "挽昼"
+    ]
+}
+
 nonisolated enum WidgetVoiceRoute {
     static let url = URL(string: "nianshi://widget-voice")!
 
@@ -11,33 +20,35 @@ nonisolated enum WidgetVoiceRoute {
     }
 }
 
-@available(iOS 26.0, *)
 struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "桌面语音速记"
     static let isDiscoverable = false
-    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    static let openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
 
     @Parameter(title: "录音标记", default: "start") var command: String
+    @Parameter(title: "桌面助手", default: .bridget) var assistant: CaptureAssistant
     init() {}
-    init(snapshot: CaptureSnapshot) {
-        command = snapshot.phase == .recording ? WidgetVoiceRoute.token(snapshot.date) : "start"
+    init(snapshot: CaptureSnapshot, assistant: CaptureAssistant = .bridget) {
+        self.assistant = assistant
+        switch snapshot.phase {
+        case .recording: command = WidgetVoiceRoute.token(snapshot.date)
+        case .starting, .processing: command = "busy"
+        case .setup, .idle, .result, .review, .failed: command = "start"
+        }
     }
 
     @MainActor func perform() async throws -> some IntentResult {
         #if NIANSHI_APP
-        let recorder = try Notebook.current().widgetRecorder
-        if command != "start" {
-            recorder.finishIfCurrent(command)
-        } else if !(await recorder.startFromWidget()) {
-            // Never ask for microphone / Speech permissions from an extension.
-            if systemContext.currentMode == .background {
-                guard systemContext.currentMode.canContinueInForeground else { throw WidgetVoiceError.needsApp }
-                try await continueInForeground("请打开念时，允许麦克风和语音识别或使用前台录音。", alwaysConfirm: false)
-            }
-            QuickCaptureInbox.shared.receive(WidgetVoiceRoute.url)
+        // Keep a button even on a busy card: an uncovered area can launch the app.
+        if command != "busy" {
+            let recorder = try Notebook.current().widgetRecorder
+            if command == "start" { await recorder.startFromWidget(assistant: assistant) }
+            else { recorder.finishIfCurrent(command) }
         }
         #else
         try requireMainApp()
@@ -49,6 +60,9 @@ struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
 struct FinishWidgetRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "完成念时录音"
     static let isDiscoverable = false
+    static let openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static let supportedModes: IntentModes = .background
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
 

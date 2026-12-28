@@ -273,8 +273,14 @@ final class VoiceRecorder: ObservableObject {
 
     private static func systemEnvironment(liveActivity: Bool) -> Environment {
         Environment(
-            requestMicrophone: { await AVAudioApplication.requestRecordPermission() },
-            requestSpeech: { await requestSpeechAuthorization() },
+            requestMicrophone: {
+                if liveActivity { return AVAudioApplication.shared.recordPermission == .granted }
+                return await AVAudioApplication.requestRecordPermission()
+            },
+            requestSpeech: {
+                if liveActivity { return SFSpeechRecognizer.authorizationStatus() == .authorized ? .authorized : .denied }
+                return await requestSpeechAuthorization()
+            },
             makeCapture: { id in
                 guard liveActivity || UIApplication.shared.applicationState != .background else { throw VoiceStartFailure.background }
                 guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),

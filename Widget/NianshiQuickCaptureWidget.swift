@@ -3,13 +3,28 @@ import Foundation
 import SwiftUI
 import WidgetKit
 
+enum CaptureStyle: String, AppEnum {
+    case street, paper
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "卡片风格"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .street: "荧光街头", .paper: "红黑剪纸"
+    ]
+}
+
+struct CaptureAppearanceIntent: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "速记卡片"
+    @Parameter(title: "桌面助手", default: .bridget) var assistant: CaptureAssistant
+    @Parameter(title: "卡片风格", default: .street) var style: CaptureStyle
+}
+
 struct NianshiQuickCaptureWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: CaptureSnapshotStore.widgetKind, provider: QuickCaptureProvider()) { entry in
-            QuickCaptureWidgetView(snapshot: entry.snapshot)
+        AppIntentConfiguration(kind: CaptureSnapshotStore.widgetKind, intent: CaptureAppearanceIntent.self,
+                               provider: QuickCaptureProvider()) { entry in
+            QuickCaptureWidgetView(entry: entry)
         }
         .configurationDisplayName("念时速记")
-        .description("轻点说话，记下灵感和待办。")
+        .description("点一下录音，再点结束。长按编辑，换助手和风格。")
         .supportedFamilies([.systemSmall, .systemMedium])
         .contentMarginsDisabled()
     }
@@ -18,278 +33,244 @@ struct NianshiQuickCaptureWidget: Widget {
 private nonisolated struct QuickCaptureEntry: TimelineEntry {
     let date: Date
     let snapshot: CaptureSnapshot
-
-    static var sample: Self {
-        Self(date: .now, snapshot: .init(phase: .result, category: .idea, title: "收集雨天的声音"))
-    }
+    var assistant: CaptureAssistant = .bridget
+    var style: CaptureStyle = .street
+    var canShare = true
 }
 
-private nonisolated struct QuickCaptureProvider: TimelineProvider {
-    func placeholder(in context: Context) -> QuickCaptureEntry { .sample }
+private struct QuickCaptureProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> QuickCaptureEntry {
+        QuickCaptureEntry(date: .now, snapshot: .empty)
+    }
 
-    private func current(in context: Context) -> QuickCaptureEntry {
-        if context.isPreview { return .sample }
-        let snapshot = CaptureSnapshotStore.read()
+    func snapshot(for configuration: CaptureAppearanceIntent, in context: Context) async -> QuickCaptureEntry {
+        let snapshot = context.isPreview ? CaptureSnapshot.empty : CaptureSnapshotStore.read()
         let now = Date.now
-        return QuickCaptureEntry(date: now, snapshot: snapshot.resolved(at: now))
+        return QuickCaptureEntry(date: now, snapshot: snapshot.resolved(at: now), assistant: configuration.assistant,
+                                 style: configuration.style, canShare: context.isPreview || CaptureSnapshotStore.isAvailable)
     }
 
-    func getSnapshot(in context: Context, completion: @escaping @Sendable (QuickCaptureEntry) -> Void) {
-        completion(current(in: context))
-    }
-
-    func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<QuickCaptureEntry>) -> Void) {
-        let entry = current(in: context)
-        var entries = [entry]
-        // Schedule the transition even if the recording process never publishes another update.
-        if let expiry = entry.snapshot.expiresAt, expiry > entry.date {
-            entries.append(QuickCaptureEntry(date: expiry, snapshot: entry.snapshot.resolved(at: expiry)))
+    func timeline(for configuration: CaptureAppearanceIntent, in context: Context) async -> Timeline<QuickCaptureEntry> {
+        let current = await snapshot(for: configuration, in: context)
+        var entries = [current]
+        // If the host is terminated, never strand the user with a stale Stop button.
+        if let expiry = current.snapshot.expiresAt, expiry > current.date {
+            entries.append(QuickCaptureEntry(date: expiry, snapshot: current.snapshot.resolved(at: expiry),
+                                             assistant: current.assistant, style: current.style, canShare: current.canShare))
         }
-        completion(Timeline(entries: entries, policy: .never))
+        return Timeline(entries: entries, policy: .never)
     }
 }
 
 private struct QuickCaptureWidgetView: View {
-    let snapshot: CaptureSnapshot
+    let entry: QuickCaptureEntry
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.showsWidgetContainerBackground) private var showsBackground
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.redactionReasons) private var redaction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var medium: Bool { family == .systemMedium }
     private var fullColor: Bool { renderingMode == .fullColor && showsBackground }
-    private var recording: Bool { snapshot.phase == .recording }
-    private var action: String { recording ? "轻点结束" : "轻点说话" }
-    private var hasSummary: Bool { snapshot.phase == .result || snapshot.phase == .review }
-    private var concealed: Bool { redaction.contains(.privacy) || redaction.contains(.placeholder) }
-    private var category: CaptureSnapshot.Category? {
-        guard !concealed, hasSummary else { return nil }
-        return snapshot.category
+    private var hidden: Bool { redaction.contains(.privacy) || redaction.contains(.placeholder) }
+    private var state: CaptureSnapshot { entry.snapshot }
+    private var recording: Bool { state.phase == .recording }
+    private var busy: Bool { state.phase == .processing || state.phase == .starting }
+    private var hasSummary: Bool { state.phase == .result || state.phase == .review }
+    private var accent: Color { entry.style == .street ? CapturePoster.lime : .white }
+
+    private var actionLabel: String {
+        if recording { return "结束录音" }
+        if state.phase == .setup { return "重新尝试录音" }
+        return busy ? headline : "开始语音速记"
     }
 
     var body: some View {
-        Group {
-            if #available(iOS 26.0, *) {
-                // The snapshot's original date identifies this recording, not the timeline entry date.
-                Button(intent: WidgetVoiceIntent(snapshot: snapshot)) { card }
-                    .buttonStyle(.plain)
-            } else {
-                card
-                    .widgetURL(WidgetVoiceRoute.url)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isButton)
+        // All artwork, text, and insets are INSIDE one active intent button. Do not replace
+        // this with widgetURL, a Link, or a disabled button during processing.
+        Button(intent: WidgetVoiceIntent(snapshot: state, assistant: entry.assistant)) {
+            GeometryReader { geo in
+                let h = geo.size.height
+                let w = geo.size.width
+                let inset: CGFloat = medium ? 17 : 14
+                let artWidth = min(h * (medium ? 0.94 : 0.68), w * (medium ? 0.47 : 0.68))
+                ZStack(alignment: .topTrailing) {
+                    CapturePoster(assistant: entry.assistant, style: entry.style, medium: medium,
+                                  fullColor: fullColor, artWidth: artWidth)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 10) {
+                            actionBadge(size: min(h * 0.31, medium ? 48 : 43))
+                            if medium { signature }
+                        }
+                        Spacer(minLength: 3)
+                        caption
+                            .frame(maxHeight: h * (medium ? 0.45 : 0.31), alignment: .bottomLeading)
+                            .invalidatableContent(!busy)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(.leading, inset)
+                    .padding(.trailing, medium ? artWidth + 3 : inset)
+                    .padding(.top, inset)
+                    .padding(.bottom, medium ? 16 : 13)
+                }
+                .frame(width: w, height: h)
+                .clipped()
             }
+            .foregroundStyle(fullColor ? Color.white : Color.primary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
-        .accessibilityLabel(Text(recording ? "结束录音" : "开始语音速记"))
-        .accessibilityValue(Text(verbatim: copy.spoken))
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: actionLabel))
+        .accessibilityValue(Text(verbatim: busy ? detail : headline + "，" + detail))
         .containerBackground(for: .widget) {
-            if fullColor {
-                CaptureSky(category: category, dark: colorScheme == .dark, medium: medium)
-            }
+            if fullColor { CapturePoster.ink }
         }
     }
 
-    // Keep all insets inside the button so the edges are part of the same action.
-    private var card: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: typeSize.isAccessibilitySize ? 5 : 8) {
-                    if medium {
-                        Image(systemName: recording ? "record.circle.fill" : "waveform")
-                            .widgetAccentable()
-                    } else {
-                        microphone(size: typeSize.isAccessibilitySize ? 28 : 36)
-                    }
-                    Text(action)
+    private var signature: some View {
+        let heights: [CGFloat] = [4, 8, 13, 6, 10, 4, 8, 3]
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: entry.assistant.rawValue.uppercased())
+                .font(.system(size: 15, weight: .black).italic())
+                .lineLimit(1).minimumScaleFactor(0.68)
+            HStack(spacing: 2) {
+                ForEach(heights.indices, id: \.self) { index in
+                    Capsule().frame(width: 3, height: heights[index])
                 }
-                .font(.headline.bold())
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .layoutPriority(1)
-
-                Spacer(minLength: 4)
-                summary
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if medium {
-                microphone(size: typeSize.isAccessibilitySize ? 52 : 68)
-                    .padding(.horizontal, 8)
-            }
-        }
-        .foregroundStyle(fullColor ? Color.white : Color.primary)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .padding(.horizontal, medium ? 20 : 14)
-        .padding(.vertical, typeSize.isAccessibilitySize ? 10 : 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-
-    private func microphone(size: CGFloat) -> some View {
-        let ink = recording ? Color.red : CaptureSky.ink(for: category)
-        return Image(systemName: recording ? "stop.fill" : "mic.fill")
-            .font(.system(size: size * 0.48, weight: .semibold))
-            .foregroundStyle(fullColor ? ink : Color.primary)
+            .foregroundStyle(fullColor ? accent : Color.primary)
             .widgetAccentable()
-            .frame(width: size, height: size)
-            .background {
-                if fullColor {
-                    Circle().fill(.white)
-                    Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1).padding(-5)
-                    if medium {
-                        Circle().strokeBorder(.white.opacity(0.16), lineWidth: 1).padding(-14)
-                    }
-                } else {
-                    Circle().strokeBorder(lineWidth: 2)
-                }
-            }
-            .accessibilityHidden(true)
+        }
+        .accessibilityHidden(true)
     }
 
-    private var summary: some View {
-        let content = copy
-        let titleFont: Font = medium ? .title3.bold() : .headline.bold()
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                Image(systemName: content.symbol).widgetAccentable()
-                Text(verbatim: content.label)
+    private func actionBadge(size: CGFloat) -> some View {
+        let symbol = recording ? "stop.fill" : (state.phase == .setup ? "lock.fill" : "mic.fill")
+        let badge = recording || entry.style == .paper ? CapturePoster.red : accent
+        let icon = recording || entry.style == .paper ? Color.white : CapturePoster.ink
+        return ZStack {
+            Circle().fill(fullColor ? badge : Color.primary.opacity(0.14))
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.49, weight: .heavy))
+                .opacity(busy ? 0 : 1)
+                .contentTransition(.symbolEffect(.replace))
+            // Keep the ring in the view tree so WidgetKit can interpolate the new angle.
+            // The elapsed time below keeps advancing after the short transition ends.
+            Circle().trim(from: 0, to: 0.72)
+                .stroke(style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                .padding(size * 0.23)
+                .rotationEffect(.degrees(busy && !reduceMotion ? 630 : -90))
+                .animation(reduceMotion || !busy ? nil : .linear(duration: 1.8), value: busy)
+                .opacity(busy ? 1 : 0)
+        }
+        .frame(width: size, height: size)
+        .foregroundStyle(fullColor ? icon : Color.primary)
+        .widgetAccentable()
+        .accessibilityHidden(true)
+    }
+
+    private var caption: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                if hasSummary && !hidden {
+                    Image(systemName: categorySymbol).font(.system(size: medium ? 17 : 14, weight: .bold))
+                }
+                Text(verbatim: headline)
+                    .font(medium ? .title2.weight(.black) : .headline.weight(.heavy))
+                    .lineLimit(1).minimumScaleFactor(0.68)
+                    .contentTransition(.opacity)
             }
-            .font(hasSummary ? .caption.weight(.semibold) : titleFont)
-            .lineLimit(1)
+            .foregroundStyle(headlineColor)
             .layoutPriority(1)
-
-            Text(verbatim: content.detail)
-                .font(hasSummary ? titleFont : .subheadline)
-                .lineLimit(hasSummary && typeSize <= .large ? 2 : 1)
-                .truncationMode(.tail)
-                .privacySensitive(hasSummary && !concealed)
-
-            if let hint = content.hint {
-                Text(verbatim: hint)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-            }
-        }
-        .minimumScaleFactor(0.75)
-    }
-
-    private var copy: CaptureCopy {
-        let home = "在 App 首页查看"
-        switch snapshot.phase {
-        case .idle:
-            if !CaptureSnapshotStore.isAvailable {
-                return CaptureCopy(symbol: "mic.fill", label: "语音速记", detail: "在念时查看结果")
-            }
-            return CaptureCopy(symbol: "sparkles", label: "语音速记", detail: "暂无近期记录")
-        case .recording:
-            return CaptureCopy(symbol: "waveform", label: "录音中", detail: "请继续说话")
-        case .processing:
-            return CaptureCopy(symbol: "hourglass", label: "正在整理", detail: "无需停留等待")
-        case .failed:
-            return CaptureCopy(symbol: "exclamationmark.triangle.fill", label: "速记失败", detail: home)
-        case .result, .review:
-            let review = snapshot.phase == .review
-            var label = review ? "待核对" : "上次"
-            let symbol: String
-            switch category {
-            case .idea:
-                label += " · 灵感"
-                symbol = "lightbulb.fill"
-            case .task:
-                label += " · 待办"
-                symbol = "checklist"
-            case nil:
-                if !review { label += "速记" }
-                symbol = concealed ? "lock.fill" : "doc.text.fill"
-            }
-            if medium && !concealed && !typeSize.isAccessibilitySize && snapshot.count > 1 { label += " · \(snapshot.count) 条" }
-            let fallback = review ? "请确认这条记录" : "已记录"
-            let detail = snapshot.title.isEmpty ? fallback : snapshot.title
-            return CaptureCopy(symbol: review ? "questionmark.circle.fill" : symbol,
-                               label: label, detail: concealed ? "内容已隐藏" : detail,
-                               hint: review ? home : nil)
-        }
-    }
-}
-
-private struct CaptureCopy {
-    let symbol: String
-    let label: String
-    let detail: String
-    var hint: String? = nil
-
-    var spoken: String { label + "，" + detail + (hint.map { "，" + $0 } ?? "") }
-}
-
-// Echo the app's layered twilight hills. The foreground stays independent of the removable scenery.
-private struct CaptureSky: View {
-    let category: CaptureSnapshot.Category?
-    let dark: Bool
-    let medium: Bool
-
-    static func ink(for category: CaptureSnapshot.Category?) -> Color {
-        switch category {
-        case .idea: Color(red: 0.08, green: 0.24, blue: 0.65)
-        case .task: Color(red: 0.68, green: 0.23, blue: 0.035)
-        case nil: Color(red: 0.26, green: 0.20, blue: 0.58)
-        }
-    }
-
-    private var sky: Color {
-        switch category {
-        case .idea: Color(red: 0.30, green: 0.68, blue: 1)
-        case .task: Color(red: 1, green: 0.52, blue: 0.12)
-        case nil: Color(red: 0.58, green: 0.55, blue: 1)
-        }
-    }
-
-    var body: some View {
-        let base = Self.ink(for: category)
-        LinearGradient(colors: [base, sky], startPoint: .leading, endPoint: .trailing)
-            .overlay {
-                Canvas { context, size in
-                    let w = size.width, h = size.height
-                    for index in 0..<3 {
-                        let dy = CGFloat(index) * h * 0.13
-                        var ridge = Path()
-                        ridge.move(to: CGPoint(x: 0, y: h * 0.67 + dy))
-                        ridge.addCurve(to: CGPoint(x: w, y: h * 0.36 + dy),
-                                       control1: CGPoint(x: w * 0.54, y: h * (index == 1 ? 0.43 : 1.02) + dy),
-                                       control2: CGPoint(x: w * 0.66, y: h * 0.28 + dy))
-                        ridge.addLine(to: CGPoint(x: w, y: h))
-                        ridge.addLine(to: CGPoint(x: 0, y: h))
-                        ridge.closeSubpath()
-                        context.fill(ridge, with: .color(index == 0 ? .white.opacity(0.10) : base.opacity(0.45)))
-                    }
+            HStack(spacing: 6) {
+                if recording || state.phase == .processing {
+                    let end = state.date.addingTimeInterval(recording ? 60 : 120)
+                    Text(timerInterval: state.date...end, countsDown: false, showsHours: false)
+                        .monospacedDigit().fontWeight(.bold)
+                        .foregroundStyle(fullColor ? accent : Color.primary)
+                        .frame(width: medium ? 47 : 38, alignment: .leading)
                 }
+                Text(verbatim: detail)
+                    .lineLimit(hasSummary && medium ? 2 : 1)
+                    .privacySensitive(hasSummary && !hidden)
             }
-            .overlay {
-                // Preserve contrast under text; let the sunlit edge show behind the large mic.
-                let scrim = Color.black.opacity(dark ? 0.48 : 0.26)
-                LinearGradient(colors: [scrim, scrim, .black.opacity(dark ? 0.25 : 0)],
-                               startPoint: .leading, endPoint: UnitPoint(x: medium ? 1.1 : 2, y: 0.5))
+            .font(medium ? .subheadline.weight(.medium) : .caption.weight(.medium))
+            .minimumScaleFactor(0.75)
+            .foregroundStyle(fullColor ? Color.white.opacity(0.86) : Color.secondary)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var headlineColor: Color {
+        guard fullColor else { return .primary }
+        guard !hidden, hasSummary, let category = state.category else { return .white }
+        return category == .idea ? Color(red: 0.51, green: 0.84, blue: 1) : Color(red: 1, green: 0.72, blue: 0.36)
+    }
+    private var categorySymbol: String {
+        switch state.category {
+        case .idea: "lightbulb.fill"
+        case .task: "checkmark.circle.fill"
+        case .reminder: "bell.fill"
+        case nil: "doc.text.fill"
+        }
+    }
+    private var headline: String {
+        switch state.phase {
+        case .idle: return "轻点说话"
+        case .setup: return "需要授权"
+        case .starting: return "正在准备"
+        case .recording: return "正在录音"
+        case .processing: return "正在识别"
+        case .failed: return "未完成"
+        case .result, .review:
+            let kind: String
+            switch hidden ? nil : state.category {
+            case .idea: kind = "灵感"
+            case .task: kind = "待办"
+            case .reminder: kind = "提醒"
+            case nil: kind = "速记"
             }
+            if state.phase == .review { return kind + " · 待核对" }
+            return medium && !hidden && state.count > 1 ? "\(kind) · 共 \(state.count) 条" : kind + " · 已记录"
+        }
+    }
+    private var detail: String {
+        switch state.phase {
+        case .idle: return entry.canShare ? "灵感、待办或提醒" : "在实时活动中完成"
+        case .setup: return medium ? "念时设置 → 语音与快捷入口" : "请到念时设置中授权"
+        case .starting: return "正在连接麦克风"
+        case .recording: return "再点结束"
+        case .processing: return "整理中…"
+        case .failed: return "轻点重新录音"
+        case .result, .review:
+            if hidden { return "内容已隐藏" }
+            if !state.title.isEmpty { return state.title }
+            return state.phase == .review ? "在念时中确认" : "轻点再记一条"
+        }
     }
 }
 
 #if DEBUG
-#Preview("灵感与录音", as: .systemSmall) {
+#Preview("桌面录音", as: .systemSmall) {
     NianshiQuickCaptureWidget()
 } timeline: {
-    QuickCaptureEntry.sample
-    QuickCaptureEntry(date: .now, snapshot: .init(phase: .review, category: .task, title: "明早九点给薄荷换盆"))
-    QuickCaptureEntry(date: .now, snapshot: .init(phase: .recording))
-    QuickCaptureEntry(date: .now, snapshot: .init(phase: .processing))
     QuickCaptureEntry(date: .now, snapshot: .empty)
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .starting))
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .recording), assistant: .alf, style: .paper)
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .processing), assistant: .alf, style: .paper)
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .result, category: .idea, title: "做一张城市声音地图"), assistant: .wanzhou)
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .setup))
 }
 
-#Preview("待办与核对", as: .systemMedium) {
+#Preview("助手与主题", as: .systemMedium) {
     NianshiQuickCaptureWidget()
 } timeline: {
-    QuickCaptureEntry(date: .now, snapshot: .init(phase: .result, category: .task, title: "周六去花市买薄荷", count: 2))
-    QuickCaptureEntry(date: .now, snapshot: .init(phase: .review, category: .idea, title: "画一张城市声音地图"))
+    QuickCaptureEntry(date: .now, snapshot: .empty, assistant: .wanzhou, style: .paper)
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .recording))
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .processing))
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .review, category: .reminder, title: "明早九点带伞"), assistant: .alf)
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .failed))
 }
 #endif

@@ -5,7 +5,7 @@ import Speech
 import SwiftData
 import UIKit
 
-/// One microphone owner for the app-side AppIntent, Live Activity and fallback
+/// One microphone owner for the app-side AppIntent, Live Activity and legacy
 /// sheet. Neither a widget timeline nor a disappearing view owns this work.
 @MainActor final class WidgetRecorder: ObservableObject {
     enum Phase: Equatable {
@@ -34,40 +34,47 @@ import UIKit
     private var occupied: Bool { phase == .starting || phase == .listening || phase == .finishing }
     private var token: String { WidgetVoiceRoute.token(started) }
 
-    /// Return false only when the same tap should continue in the foreground.
-    func startFromWidget() async -> Bool {
-        guard !occupied else { return true }
-        guard AVAudioApplication.shared.recordPermission == .granted,
-              SFSpeechRecognizer.authorizationStatus() == .authorized,
-              ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
-        started = Date()
-        let attributes = WidgetRecordingAttributes(sessionID: token, startedAt: started)
-        do {
-            activity = try Recording.request(attributes: attributes,
-                content: ActivityContent(state: .init(), staleDate: started.addingTimeInterval(65)), pushType: nil)
-        } catch { return false }
-        await start(VoiceRecorder(liveActivity: true))
-        if case .failure = phase { return false }
-        return true
+    static var hasWidgetAccess: Bool {
+        AVAudioApplication.shared.recordPermission == .granted &&
+        SFSpeechRecognizer.authorizationStatus() == .authorized &&
+        ActivityAuthorizationInfo().areActivitiesEnabled
+    }
+
+    /// Only the foreground settings screen may request permissions. A failed tap
+    /// changes the card, never the active scene or the foreground capture inbox.
+    func startFromWidget(assistant: CaptureAssistant) async {
+        guard !occupied, store.voiceSnapshot().resolved(at: .now).phase != .processing else { return }
+        guard Self.hasWidgetAccess else { store.refreshWidgetAccess(); return }
+        await start(VoiceRecorder(liveActivity: true), widgetAssistant: assistant)
     }
 
     func startInApp() async { await start(VoiceRecorder()) }
 
-    func start(_ recorder: VoiceRecorder) async {
+    func start(_ recorder: VoiceRecorder, widgetAssistant: CaptureAssistant? = nil) async {
         guard !occupied else { return }
         phase = .starting
-        if activity == nil { started = Date() }
+        started = Date()
+        store.widgetStatus = CaptureSnapshot(phase: .starting, date: started)
+        store.publishVoiceSnapshot()
+        if let widgetAssistant {
+            let attributes = WidgetRecordingAttributes(sessionID: token, startedAt: started, assistant: widgetAssistant)
+            do {
+                activity = try Recording.request(attributes: attributes,
+                    content: ActivityContent(state: .init(), staleDate: started.addingTimeInterval(65)), pushType: nil)
+            } catch {
+                failStart("无法启动实时活动，请检查系统设置后再试。")
+                return
+            }
+        }
         input = recorder
         recorder.finishOnBackground = true
         await recorder.start()
         guard input === recorder, phase == .starting else { return }
         guard recorder.isRecording else {
-            endActivity()
-            phase = .failure(recorder.errorMessage ?? "没有听清，请再试一次。")
+            failStart(recorder.errorMessage ?? "没有听清，请再试一次。")
             return
         }
-        store.widgetSaveFailedAt = nil
-        store.widgetRecordingSince = started
+        store.widgetStatus = CaptureSnapshot(phase: .recording, date: started)
         phase = .listening
         recorder.didStop = { [weak self] in
             self?.endActivity()
@@ -101,6 +108,13 @@ import UIKit
         }
     }
 
+    private func failStart(_ message: String) {
+        endActivity()
+        phase = .failure(message)
+        store.widgetStatus = CaptureSnapshot(phase: .failed, date: started)
+        store.publishVoiceSnapshot()
+    }
+
     func finishIfCurrent(_ command: String) {
         guard command == token else { return }
         // The activity is visible before audio authorization has returned.
@@ -119,7 +133,7 @@ import UIKit
             self.input.cancel()
             self.submit(partial, problem: "转写被中断，请核对已识别的文字。")
         }
-        store.widgetFinishingSince = Date()
+        store.widgetStatus = CaptureSnapshot(phase: .processing)
         store.publishVoiceSnapshot()
         Task { @MainActor [input] in
             let final = await input.finish()
@@ -132,7 +146,6 @@ import UIKit
         defer { tail.end() }
         input.didStop = nil
         endActivity()
-        store.widgetRecordingSince = nil
         let savedPartial = checkpoint
         checkpoint = nil
         let result = text.isEmpty ? (savedPartial?.text ?? "") : text
@@ -141,10 +154,9 @@ import UIKit
         } else if store.enqueueVoice(result, reference: started, problem: problem, checkpoint: savedPartial) != nil {
             phase = .submitted
         } else {
-            store.widgetSaveFailedAt = started
             phase = .failure("本机保存失败，请先复制转写文字。")
         }
-        store.widgetFinishingSince = nil
+        store.widgetStatus = phase == .submitted ? nil : CaptureSnapshot(phase: .failed, date: started)
         store.publishVoiceSnapshot()
     }
 
@@ -159,7 +171,7 @@ import UIKit
             self.checkpoint = nil
         }
         endActivity()
-        store.widgetRecordingSince = nil
+        store.widgetStatus = nil
         phase = .idle
         store.publishVoiceSnapshot()
     }

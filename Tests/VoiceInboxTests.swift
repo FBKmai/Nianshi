@@ -77,13 +77,14 @@ final class VoiceInboxTests: XCTestCase {
 
     @MainActor func testReviewKeepsAllProposalsAndDoesNotInsertTwice() async throws {
         let store = try book()
-        let items = [Proposal(kind: .task, title: "交稿", needsReview: true), Proposal(kind: .idea, title: "夜灯")]
+        let reference = Date(timeIntervalSinceReferenceDate: 123456)
+        let items = [Proposal(kind: .task, title: "提醒我取快递", needsReview: true), Proposal(kind: .idea, title: "夜灯")]
         store.voiceParserOverride = { _, _ in items }
-        let memo = try XCTUnwrap(store.enqueueVoice("待核对原文", reference: .now))
+        let memo = try XCTUnwrap(store.enqueueVoice("提醒我取快递", reference: reference))
         let task = try XCTUnwrap(store.voiceJobs[memo.id]?.task)
         await task.value
-        XCTAssertEqual(store.voiceSnapshot().phase, .review)
-        XCTAssertEqual(store.voiceSnapshot().category, .task)
+        XCTAssertEqual(store.voiceSnapshot(), CaptureSnapshot(phase: .review, category: .reminder,
+                                                              title: "提醒我取快递", count: 2, date: reference))
         XCTAssertEqual(memo.suggestions, items)
         XCTAssertTrue(store.records.isEmpty)
         var edits = store.voiceEdits(memo.suggestions)
@@ -93,6 +94,18 @@ final class VoiceInboxTests: XCTestCase {
         XCTAssertEqual(store.records.count, 2)
         XCTAssertEqual(store.voiceSnapshot().category, .idea)
         XCTAssertEqual(store.voiceSnapshot().phase, .result)
+    }
+
+    @MainActor func testTimeBeforeReminderCueIsAReviewNotAnAlarm() async throws {
+        let store = try book()
+        store.voiceParserOverride = { text, _ in [LocalVoiceClassifier.classify(text)].compactMap { $0 } }
+        let memo = try XCTUnwrap(store.enqueueVoice("明早九点提醒我带伞", reference: .now))
+        let task = try XCTUnwrap(store.voiceJobs[memo.id]?.task)
+        await task.value
+        XCTAssertEqual(store.voiceSnapshot().phase, .review)
+        XCTAssertEqual(store.voiceSnapshot().category, .reminder)
+        XCTAssertNil(memo.suggestions.first?.reminderMinutes)
+        XCTAssertTrue(store.records.isEmpty)
     }
 
     @MainActor func testOlderJobCannotReplaceLatestRecording() async throws {

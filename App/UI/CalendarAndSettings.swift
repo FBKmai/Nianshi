@@ -113,30 +113,29 @@ struct Preferences: View {
                 }
         }
     }
-    var shortcutHelp: some View {
+    private var shortcutHelp: some View {
         List {
+            WidgetAccessSection()
             Section("桌面小组件") {
-                Text("长按主屏幕空白处，选择「编辑」→「添加小组件」，搜索「念时速记」。小号和中号都能点整张卡片录音。")
-                Text("首次使用请允许麦克风、语音识别和实时活动。说完再点一次，或在实时活动点「完成」。默认停顿 4 秒自动结束。")
+                Text("在主屏幕添加「念时速记」，长按卡片选「编辑小组件」，可分别选择 Bridget、阿芙或挽昼，以及荧光街头或红黑剪纸。")
+                Text("小号和中号都能点整张卡片开始录音。权限不足只提示，不自动打开念时。")
+                Text("说完可再点一次卡片，或在实时活动中点「完成」。App Group 不可用时，桌面不显示摘要，手动结束只能在实时活动中点「完成」。开启停顿自动结束时，停顿 4 秒也会结束录音。")
                 Label("灵感 · 蓝色", systemImage: "lightbulb.fill").foregroundStyle(.blue)
-                Label("待办 · 橙色", systemImage: "checklist").foregroundStyle(.orange)
+                Label("待办／提醒 · 橙色", systemImage: "checklist").foregroundStyle(.orange)
                 Toggle("隐藏桌面摘要", isOn: $hideWidgetTitle)
                     .onChange(of: hideWidgetTitle) { _, hidden in
                         store.hideWidgetTitle = hidden
                         store.publishVoiceSnapshot()
                     }
-                Text("桌面默认显示分类和简短标题，短句可能完整显示。无需等整理完成；如需核对或重试，请在念时首页处理。")
-                if !CaptureSnapshotStore.isAvailable {
-                    Label("当前无法共享摘要。请检查 App 和扩展是否签入同一个 App Group。", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                }
+                Text("桌面摘要可能显示完整短句。如需核对或重试，请手动打开念时，在首页处理。")
             }
-            Section("语音和隐私") {
+            Section("语音与隐私") {
                 Text("桌面录音不占用文字草稿。已配置 AI 时仅发送本次转写文字；未配置时用本地规则初分。实时活动不展示原文。")
-                Text("系统不允许直接录音时，会先打开录音页。锁屏时可能需要解锁。")
             }
-            Section("其他入口") { Text("控制中心或锁屏中可添加「念时 · 语音速记」控件。也可以对 Siri 说「用念时语音速记」。") }
-        }.navigationTitle("快捷入口")
+            Section("其他入口") {
+                Text("控制中心或锁屏可添加「念时 · 语音速记」控件，也可以对 Siri 说「用念时语音速记」。这些入口会打开念时的语音速记页。")
+            }
+        }.navigationTitle("语音与快捷入口")
     }
 }
 

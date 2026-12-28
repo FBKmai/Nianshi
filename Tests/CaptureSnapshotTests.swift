@@ -27,7 +27,7 @@ final class CaptureSnapshotTests: XCTestCase {
     }
 
     func testStatusesNeverIncludeSourceOrErrorText() throws {
-        for phase in [CaptureSnapshot.Phase.idle, .recording, .processing, .failed] {
+        for phase in [CaptureSnapshot.Phase.idle, .setup, .starting, .recording, .processing, .failed] {
             let snapshot = CaptureSnapshot(phase: phase, category: .idea, title: "private-draft", count: 3)
             XCTAssertNil(snapshot.category)
             XCTAssertTrue(snapshot.title.isEmpty)
@@ -53,13 +53,13 @@ final class CaptureSnapshotTests: XCTestCase {
         XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("draft"))
     }
 
-    func testResultReviewAndFailureStayUntilReplaced() {
-        for phase in [CaptureSnapshot.Phase.result, .review, .failed] {
+    func testSetupAndOutcomesStayUntilReplaced() {
+        for phase in [CaptureSnapshot.Phase.setup, .result, .review, .failed] {
             let snapshot = CaptureSnapshot(phase: phase, category: .idea, title: "  整理\n 资料  ", count: 3, date: start)
             XCTAssertNil(snapshot.expiresAt)
             XCTAssertEqual(snapshot.resolved(at: start.addingTimeInterval(-1)), snapshot)
             XCTAssertEqual(snapshot.resolved(at: .distantFuture), snapshot)
-            if phase != .failed {
+            if phase == .result || phase == .review {
                 XCTAssertEqual(snapshot.category, .idea)
                 XCTAssertEqual(snapshot.title, "整理 资料")
                 XCTAssertEqual(snapshot.count, 3)
@@ -68,10 +68,11 @@ final class CaptureSnapshotTests: XCTestCase {
     }
 
     func testOnlyInFlightWorkTimesOutToStableFailure() {
-        let deadline = start.addingTimeInterval(120)
-        let failed = CaptureSnapshot(phase: .failed, date: deadline)
-        for phase in [CaptureSnapshot.Phase.recording, .processing] {
+        let timeouts: [(CaptureSnapshot.Phase, TimeInterval)] = [(.starting, 12), (.recording, 120), (.processing, 120)]
+        for (phase, seconds) in timeouts {
             let snapshot = CaptureSnapshot(phase: phase, date: start)
+            let deadline = start.addingTimeInterval(seconds)
+            let failed = CaptureSnapshot(phase: .failed, date: deadline)
             XCTAssertEqual(snapshot.expiresAt, deadline)
             XCTAssertEqual(snapshot.resolved(at: start), snapshot)
             XCTAssertEqual(snapshot.resolved(at: deadline.addingTimeInterval(-1)), snapshot)
@@ -81,6 +82,20 @@ final class CaptureSnapshotTests: XCTestCase {
         }
         XCTAssertNil(CaptureSnapshot.empty.expiresAt)
         XCTAssertEqual(CaptureSnapshot(phase: .idle, date: start).resolved(at: start), .empty)
+    }
+
+    @MainActor
+    func testWidgetCommandsForSetupAndBusySnapshots() async {
+        let setup = CaptureSnapshot(phase: .setup, date: start)
+        let command = WidgetVoiceIntent(snapshot: setup, assistant: .alf)
+        XCTAssertEqual(command.command, "start")
+        XCTAssertEqual(command.assistant, .alf)
+        XCTAssertFalse(WidgetVoiceIntent.openAppWhenRun)
+        XCTAssertFalse(FinishWidgetRecordingIntent.openAppWhenRun)
+        for phase in [CaptureSnapshot.Phase.starting, .processing] {
+            let busy = CaptureSnapshot(phase: phase, date: start)
+            XCTAssertEqual(WidgetVoiceIntent(snapshot: busy).command, "busy")
+        }
     }
 
     func testUnavailableContainerDoesNotRequireSigningOrFallbackStorage() {

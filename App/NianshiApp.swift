@@ -164,7 +164,7 @@ struct Home: View {
         .onChange(of: page) { _, _ in selection = nil; search = false; query = ""; showCompleted = false }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clock = Date() }
         .onReceive(NotificationCenter.default.publisher(for: QuickCaptureInbox.didReceive)) { _ in drain() }
-        .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending(); store.publishVoiceSnapshot() } }
+        .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending(); store.refreshWidgetAccess() } }
         .onChange(of: lockDetailLayout) { _, lock in if lock == nil { drain() } }
         .onChange(of: selection) { _, id in if id == nil { drain() } }
         .onAppear { drain(); store.retryPending() }

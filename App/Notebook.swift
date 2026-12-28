@@ -10,7 +10,7 @@ import SwiftData
         let book = try Notebook()
         live = book
         WidgetRecorder.endAbandonedActivities()
-        book.publishVoiceSnapshot()
+        book.refreshWidgetAccess()
         return book
     }
 
@@ -24,13 +24,12 @@ import SwiftData
     @Published var voiceMemos: [VoiceMemo] = []
     @Published var voiceJobs: [UUID: VoiceJob] = [:]
     lazy var widgetRecorder = WidgetRecorder(store: self)
-    var widgetRecordingSince: Date?
-    var widgetFinishingSince: Date?
+    // One exclusive microphone state overrides the last saved result during a take.
+    var widgetStatus: CaptureSnapshot?
     var voiceParserOverride: VoiceParser?
     var reviewEveryVoice: () -> Bool = { UserDefaults.standard.bool(forKey: "reviewAll") }
     var snapshotSink: ((CaptureSnapshot) -> Bool)?
     var hideWidgetTitle = false
-    var widgetSaveFailedAt: Date?
     var lastSnapshot: CaptureSnapshot?
     private var working: Set<UUID> = []
     private var dirty: Set<UUID> = []

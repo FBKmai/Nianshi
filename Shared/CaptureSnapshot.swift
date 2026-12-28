@@ -4,11 +4,11 @@ import Foundation
 /// transcript, notes, errors, provider settings or credentials (even as a fallback).
 nonisolated struct CaptureSnapshot: Codable, Equatable, Sendable {
     enum Phase: String, Codable, Sendable {
-        case idle, recording, processing, result, review, failed
+        case idle, setup, starting, recording, processing, result, review, failed
     }
 
     enum Category: String, Codable, Sendable {
-        case idea, task
+        case idea, task, reminder
     }
 
     let phase: Phase
@@ -54,8 +54,9 @@ nonisolated struct CaptureSnapshot: Codable, Equatable, Sendable {
     // Only in-flight work has a deadline. Keep the last outcome until replaced.
     var expiresAt: Date? {
         switch phase {
+        case .starting: return date.addingTimeInterval(12)
         case .recording, .processing: return date.addingTimeInterval(120)
-        case .idle, .result, .review, .failed: return nil
+        case .idle, .setup, .result, .review, .failed: return nil
         }
     }
 

@@ -5,114 +5,143 @@ import SwiftUI
 import WidgetKit
 
 struct RecordingLiveActivity: Widget {
-    private let accent = Color(red: 0.34, green: 0.28, blue: 0.75)
-    private let islandAccent = Color(red: 0.78, green: 0.72, blue: 1)
-
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: WidgetRecordingAttributes.self) { context in
-            HStack(spacing: 12) {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(accent, in: Circle())
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("念时 · 录音中")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    elapsedTime(since: context.attributes.startedAt)
-                        .font(.title2.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                finishButton(context)
-            }
-            .padding(16)
-            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            RecordingLockScreen(attributes: context.attributes)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 6) {
-                        islandMicrophone.accessibilityHidden(true)
-                        Text("念时")
-                    }
-                    .font(.headline)
+                    islandMicrophone
+                        .frame(width: 32, height: 32)
+                        .background(RecordingPalette.signal.opacity(0.16), in: Circle())
+                        .accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    elapsedTime(since: context.attributes.startedAt)
-                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                    RecordingElapsedTime(start: context.attributes.startedAt)
+                        .font(.system(.title3, design: .rounded, weight: .semibold))
                         .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 92, alignment: .trailing)
+                        .frame(width: 88, alignment: .trailing)
+                        .frame(minHeight: 32)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(.red)
-                            .frame(width: 8, height: 8)
+                            .fill(RecordingPalette.signal)
+                            .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
-                        Text("正在录音")
-                            .font(.subheadline)
-                        Spacer(minLength: 4)
-                        finishButton(context)
+                        Text("录音中")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: 8)
+                        FinishRecordingButton(sessionID: context.attributes.sessionID)
                     }
-                    .padding(.top, 6)
+                    .padding(.top, 4)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
             } compactLeading: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 3) {
-                        islandMicrophone
-                        Text("念时")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    islandMicrophone
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("念时，正在录音")
+                islandMicrophone
             } compactTrailing: {
-                elapsedTime(since: context.attributes.startedAt, showsHours: false)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 48)
+                ViewThatFits(in: .horizontal) {
+                    compactTimer(start: context.attributes.startedAt, width: 40, size: 13)
+                    compactTimer(start: context.attributes.startedAt, width: 26, size: 11)
+                }
             } minimal: {
                 islandMicrophone
-                    .accessibilityLabel("念时，正在录音")
             }
-            .keylineTint(islandAccent)
+            .keylineTint(RecordingPalette.signal)
         }
+    }
+
+    private func compactTimer(start: Date, width: CGFloat, size: CGFloat) -> some View {
+        RecordingElapsedTime(start: start, showsHours: false)
+            .font(.system(size: size, weight: .semibold, design: .rounded))
+            .multilineTextAlignment(.trailing)
+            .frame(width: width, alignment: .trailing)
     }
 
     private var islandMicrophone: some View {
         Image(systemName: "mic.fill")
-            .foregroundStyle(islandAccent)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(RecordingPalette.signal)
+            .accessibilityLabel("念时，正在录音")
     }
+}
 
-    private func elapsedTime(since start: Date, showsHours: Bool = true) -> some View {
-        Text(timerInterval: start...Date.distantFuture, countsDown: false, showsHours: showsHours)
+private struct RecordingLockScreen: View {
+    let attributes: WidgetRecordingAttributes
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if !typeSize.isAccessibilitySize {
+                Image((attributes.assistant ?? .bridget).rawValue)
+                    .resizable().scaledToFit()
+                    .frame(width: 50, height: 55)
+                    .accessibilityHidden(true)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("录音中")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                RecordingElapsedTime(start: attributes.startedAt)
+                    .font(.system(.title, design: .rounded, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            FinishRecordingButton(sessionID: attributes.sessionID)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+    }
+}
+
+private struct RecordingElapsedTime: View {
+    let start: Date
+    var showsHours = true
+
+    var body: some View {
+        // This Text keeps ticking in the system host without activity updates.
+        let timer = Text(timerInterval: start...Date.distantFuture, countsDown: false, showsHours: showsHours)
+        timer
             .monospacedDigit()
             .lineLimit(1)
             .minimumScaleFactor(0.75)
+            .accessibilityLabel("已录时长")
+            .accessibilityValue(timer)
     }
+}
 
-    private func finishButton(_ context: ActivityViewContext<WidgetRecordingAttributes>) -> some View {
-        Button(intent: FinishWidgetRecordingIntent(sessionID: context.attributes.sessionID)) {
-            HStack(spacing: 6) {
-                Image(systemName: "stop.fill")
-                    .font(.caption)
-                Text("完成")
-                    .font(.headline)
+private struct FinishRecordingButton: View {
+    let sessionID: String
+
+    var body: some View {
+        Button(intent: FinishWidgetRecordingIntent(sessionID: sessionID)) {
+            Label {
+                Text("完成").font(.headline)
+            } icon: {
+                Image(systemName: "stop.fill").font(.caption.weight(.semibold))
             }
             .lineLimit(1)
             .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 44)
-            .background(accent, in: Capsule())
+            .padding(.horizontal, 14)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(RecordingPalette.action, in: Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("完成录音")
     }
+}
+
+private enum RecordingPalette {
+    static let signal = Color(red: 1.00, green: 0.49, blue: 0.45)
+    // A deeper coral keeps the white action label legible on both surfaces.
+    static let action = Color(red: 0.74, green: 0.23, blue: 0.20)
 }

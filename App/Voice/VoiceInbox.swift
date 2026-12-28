@@ -66,7 +66,10 @@ extension Notebook {
 
     func retryVoice(_ memo: VoiceMemo) {
         guard voiceMemos.contains(where: { $0 === memo }), voiceJobs[memo.id] == nil else { return }
-        let id = memo.id, job = VoiceJob(started: widgetFinishingSince ?? Date()), parser = voiceParserOverride
+        // Keep the same timestamp as the final transcription while classification is pending.
+        let processing = widgetStatus.flatMap { $0.phase == .processing ? $0.date : nil }
+        let job = VoiceJob(started: processing ?? Date())
+        let id = memo.id, parser = voiceParserOverride
         voiceJobs[id] = job
         job.lease.begin("念时 · 整理桌面语音") { [weak self] in self?.expireVoice(id) }
         publishVoiceSnapshot()
@@ -147,9 +150,7 @@ extension Notebook {
     // Choose by *recording* time, not by the order in which network calls
     // complete. Recompute after an edit, conversion, undo or deletion, too.
     func voiceSnapshot() -> CaptureSnapshot {
-        if let date = widgetFinishingSince { return CaptureSnapshot(phase: .processing, date: date) }
-        if let date = widgetRecordingSince { return CaptureSnapshot(phase: .recording, date: date) }
-        if let date = widgetSaveFailedAt { return CaptureSnapshot(phase: .failed, date: date) }
+        if let widgetStatus { return widgetStatus }
         let entries = records.filter { $0.widgetBatch != nil && $0.deletedAt == nil && $0.archivedAt == nil }
         let latest = entries.max { ($0.sourceDate ?? $0.created) < ($1.sourceDate ?? $1.created) }
         if let memo = voiceMemos.max(by: { $0.reference < $1.reference }),
@@ -157,14 +158,33 @@ extension Notebook {
             if let job = voiceJobs[memo.id] { return CaptureSnapshot(phase: .processing, date: job.started) }
             let suggestions = memo.suggestions
             guard let item = suggestions.first else { return CaptureSnapshot(phase: .failed, date: memo.reference) }
-            return CaptureSnapshot(phase: .review, category: item.kind == .idea ? .idea : .task,
+            return CaptureSnapshot(phase: .review, category: Self.category(for: item),
                                    title: hideWidgetTitle ? "" : item.cleanedTitle, count: suggestions.count, date: memo.reference)
         }
         guard let latest else { return .empty }
         let batch = entries.filter { $0.widgetBatch == latest.widgetBatch }
         let item = batch.min { ($0.widgetOrder ?? 0) < ($1.widgetOrder ?? 0) } ?? latest
-        return CaptureSnapshot(phase: .result, category: item.kind == .idea ? .idea : .task,
+        return CaptureSnapshot(phase: .result, category: Self.category(for: item.proposal),
                                title: hideWidgetTitle ? "" : item.title, count: batch.count, date: item.sourceDate ?? item.created)
+    }
+
+    // This describes the intent, not a promise that the calendar has synced.
+    private static func category(for item: Proposal) -> CaptureSnapshot.Category {
+        if item.kind == .idea { return .idea }
+        if item.reminderMinutes != nil || item.secondReminderMinutes != nil ||
+            (item.needsReview && item.cleanedTitle.contains("提醒我")) {
+            return .reminder
+        }
+        return .task
+    }
+
+    func refreshWidgetAccess() {
+        if WidgetRecorder.hasWidgetAccess {
+            if widgetStatus?.phase == .setup { widgetStatus = nil }
+        } else if widgetStatus == nil || widgetStatus?.phase == .failed {
+            widgetStatus = CaptureSnapshot(phase: .setup, date: .distantPast)
+        }
+        publishVoiceSnapshot()
     }
 
     func publishVoiceSnapshot(retry: Bool = true) {

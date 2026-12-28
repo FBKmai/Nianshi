@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Foreground fallback for first-time permissions, disabled Live Activities and
-/// older systems. We only wait for the transcript to be saved, never for AI.
+/// Legacy explicit nianshi://widget-voice links only. Desktop buttons never enqueue this sheet.
 struct WidgetVoiceSheet: View {
     @ObservedObject var session: WidgetRecorder
     @Environment(\.dismiss) private var dismiss

@@ -15,6 +15,14 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
     actions = json.loads(ipa.read(path+'Metadata.appintents/extract.actionsdata'))['actions']
     required = {'QuickCaptureIntent', 'WidgetVoiceIntent', 'FinishWidgetRecordingIntent'}
     assert required.issubset(actions), (path, required.difference(actions))
+    # The Control Center OpenIntent remains separate. Both Home Screen actions
+    # must be background-only in the compiled metadata, not just the source.
+    for action in ('WidgetVoiceIntent', 'FinishWidgetRecordingIntent'):
+        intent = actions[action]
+        assert intent['openAppWhenRun'] is False and intent['supportedModes'] == 1, (path, action, 'not background-only')
+        protocols = intent['systemProtocols']
+        assert 'com.apple.link.systemProtocol.AudioRecording' in protocols, (path, action)
+        assert 'com.apple.link.systemProtocol.ForegroundContinuable' not in protocols, (path, action)
     if path == main:
         assert 'CFBundleIcons' in info
         assert info['NSSupportsLiveActivities'] is True and 'audio' in info['UIBackgroundModes']

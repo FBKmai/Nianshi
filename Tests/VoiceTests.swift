@@ -340,6 +340,64 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
+    func testWidgetStartingPublishesBusyStateAndRejectsAnotherStart() async throws {
+        let rig = VoiceRig()
+        let duplicate = VoiceRig()
+        let gate = VoicePermissionGate()
+        rig.microphone = { await gate.wait() }
+        let store = try widgetStoreWithoutParsing()
+        let widget = store.widgetRecorder
+        let start = Task { await widget.start(rig.recorder) }
+        defer {
+            gate.reply(false)
+            widget.cancel()
+        }
+        await waitFor([gate.waiting])
+
+        let starting = try XCTUnwrap(store.lastSnapshot)
+        XCTAssertEqual(starting.phase, .starting)
+        XCTAssertEqual(store.widgetStatus, starting)
+        XCTAssertTrue(rig.inputs.isEmpty)
+        widget.finishIfCurrent(WidgetVoiceIntent(snapshot: starting).command)
+        await widget.start(duplicate.recorder)
+        XCTAssertEqual(widget.phase, .starting)
+        XCTAssertEqual(store.lastSnapshot, starting)
+        XCTAssertTrue(duplicate.inputs.isEmpty)
+
+        gate.reply(true)
+        await start.value
+        XCTAssertEqual(rig.inputs.count, 1)
+        XCTAssertEqual(store.lastSnapshot, CaptureSnapshot(phase: .recording, date: starting.date))
+    }
+
+    @MainActor
+    func testWidgetStartFailureHidesOldSuccessWithoutDeletingIt() async throws {
+        let rig = VoiceRig()
+        rig.startError = VoiceStartFailure.noAudioInput
+        let store = try Notebook(preview: true)
+        store.reviewEveryVoice = { false }
+        store.voiceParserOverride = { _, _ in [Proposal(kind: .idea, title: "上次成功")] }
+        let reference = Date(timeIntervalSinceReferenceDate: 123456)
+        let old = try XCTUnwrap(store.enqueueVoice("上次成功", reference: reference))
+        let job = try XCTUnwrap(store.voiceJobs[old.id]?.task)
+        await job.value
+        XCTAssertEqual(store.lastSnapshot?.phase, .result)
+        XCTAssertEqual(store.lastSnapshot?.title, "上次成功")
+
+        var snapshots: [CaptureSnapshot] = []
+        store.snapshotSink = { snapshots.append($0); return true }
+        await store.widgetRecorder.start(rig.recorder)
+
+        XCTAssertEqual(snapshots.map(\.phase), [.starting, .failed])
+        let starting = try XCTUnwrap(snapshots.first)
+        let failure = CaptureSnapshot(phase: .failed, date: starting.date)
+        XCTAssertEqual(snapshots.last, failure)
+        XCTAssertEqual(store.widgetStatus, failure)
+        XCTAssertEqual(store.voiceSnapshot(), failure)
+        XCTAssertEqual(store.records.map(\.title), ["上次成功"])
+    }
+
+    @MainActor
     func testWidgetStopTokenFinishesOnceAndExpiredReplyCannotReplaceTranscript() async throws {
         let rig = VoiceRig()
         let store = try Notebook(preview: true)
@@ -360,7 +418,7 @@ final class VoiceTests: XCTestCase {
         let input = try XCTUnwrap(rig.inputs.last)
         let recording = try XCTUnwrap(snapshots.last)
         XCTAssertEqual(recording.phase, .recording)
-        XCTAssertEqual(store.widgetRecordingSince, recording.date)
+        XCTAssertEqual(store.widgetStatus, recording)
         input.words("明天交", at: 1)
         widget.finishIfCurrent(WidgetVoiceRoute.token(recording.date.addingTimeInterval(-1)))
         XCTAssertEqual(widget.phase, .listening)
@@ -369,9 +427,11 @@ final class VoiceTests: XCTestCase {
 
         let ended = XCTestExpectation(description: "widget sent EOF")
         input.onEndAudio = { ended.fulfill() }
-        let token = WidgetVoiceRoute.token(recording.date)
+        let token = WidgetVoiceIntent(snapshot: recording).command
+        XCTAssertEqual(token, WidgetVoiceRoute.token(recording.date))
         widget.finishIfCurrent(token)
         XCTAssertEqual(widget.phase, .finishing)
+        XCTAssertEqual(store.widgetStatus?.phase, .processing)
         widget.finishIfCurrent(token)
         widget.finish()
         await waitFor([ended])
@@ -382,7 +442,7 @@ final class VoiceTests: XCTestCase {
         defer { gate.reply(false) }
         widget.finishIfCurrent(token)
         XCTAssertEqual(widget.phase, .submitted)
-        XCTAssertNil(store.widgetRecordingSince)
+        XCTAssertNil(store.widgetStatus)
         XCTAssertEqual(input.endAudioCalls, 1)
         XCTAssertEqual(input.closeCalls, [false])
         XCTAssertEqual(requests, ["明天交报告。"])
@@ -395,7 +455,7 @@ final class VoiceTests: XCTestCase {
         gate.reply(true)
         await job.value
 
-        XCTAssertEqual(snapshots.map(\.phase), [.recording, .processing, .failed])
+        XCTAssertEqual(snapshots.map(\.phase), [.starting, .recording, .processing, .failed])
         XCTAssertTrue(store.processingVoiceIDs.isEmpty)
         XCTAssertEqual(store.voiceMemos.map(\.text), ["明天交报告。"])
         XCTAssertNotNil(store.voiceMemos.first?.problem)
@@ -413,7 +473,7 @@ final class VoiceTests: XCTestCase {
         first.words("取消这条", at: 1)
         widget.cancel()
         XCTAssertEqual(widget.phase, .idle)
-        XCTAssertNil(store.widgetRecordingSince)
+        XCTAssertNil(store.widgetStatus)
         XCTAssertEqual(store.lastSnapshot?.phase, .idle)
         XCTAssertEqual(first.closeCalls, [true])
         XCTAssertTrue(rig.recorder.transcript.isEmpty)
@@ -450,7 +510,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(store.voiceMemos.map(\.text), ["晚上去取快递。"])
         XCTAssertTrue(store.voiceMemos.first?.problem?.contains("中断") == true)
         XCTAssertEqual(store.lastSnapshot?.phase, .failed)
-        XCTAssertNil(store.widgetRecordingSince)
+        XCTAssertNil(store.widgetStatus)
     }
 
     @MainActor
@@ -474,7 +534,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(store.voiceMemos.map(\.text), ["保留部分原文"])
         XCTAssertTrue(store.voiceMemos.first?.problem?.contains("超时") == true)
         XCTAssertEqual(store.lastSnapshot?.phase, .failed)
-        XCTAssertNil(store.widgetRecordingSince)
+        XCTAssertNil(store.widgetStatus)
     }
 
     @MainActor
