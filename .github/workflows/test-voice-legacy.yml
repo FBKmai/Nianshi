@@ -1,0 +1,44 @@
+name: Unit tests only on iOS 26 simulator
+on:
+  push:
+    branches: [qa/voice-6-sim]
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate simulator project (no IPA)
+        run: |
+          set -eo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          mkdir -p build
+          curl --fail --location --retry 3 --max-time 90 -o build/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  build/xcodegen.zip' | shasum -a 256 --check -
+          ditto -x -k build/xcodegen.zip build
+          export PATH="$PWD/build/xcodegen/bin:$PATH"
+          xcodegen version
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('project.yml')
+          s=p.read_text()
+          s=s[:s.index('  NianshiUITests:')] + s[s.index('schemes:'):]
+          s=s.replace('[NianshiTests, NianshiUITests]', '[NianshiTests]')
+          p.write_text(s)
+          PY
+          # Xcode 26 lacks the iOS 27-only intent target declaration. The simulator
+          # tests target our audio and storage logic, never produce a device binary.
+          sed -i '' '/@available(iOS 27.0, \*)/d; /static var allowedExecutionTargets:/d' Shared/WidgetVoiceIntent.swift
+          xcodegen generate
+      - name: Run unit tests on iPhone simulator
+        run: |
+          set -eo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(x["udid"] for key,ds in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if "iOS-26-" in key for x in ds if x["name"].startswith("iPhone")))')
+          xcodebuild test -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO -derivedDataPath build/Derived CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|SUCCEEDED|FAILED|failed|Executed [0-9]+'
