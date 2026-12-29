@@ -4,6 +4,7 @@ import WidgetKit
 @main
 struct NianshiWidgetBundle: WidgetBundle {
     var body: some Widget {
+        NianshiDirectCaptureWidget()
         NianshiQuickCaptureWidget()
         NianshiVoiceControl()
         RecordingLiveActivity()

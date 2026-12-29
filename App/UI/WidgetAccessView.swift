@@ -4,6 +4,7 @@ import Foundation
 import Speech
 import SwiftUI
 import UIKit
+import WidgetKit
 
 @MainActor
 struct WidgetAccessSection: View {
@@ -12,6 +13,9 @@ struct WidgetAccessSection: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var status = Status()
     @State private var isRequesting = false
+    @State private var installed = "查询中…"
+    @State private var appearance = CaptureSnapshotStore.appearance()
+    @State private var styleFailed = false
     @AppStorage(WidgetTapReport.key) private var lastTap = "尚未收到"
 
     private var isInteractiveRun: Bool {
@@ -26,12 +30,17 @@ struct WidgetAccessSection: View {
             LabeledContent("语音识别", value: status.speechLabel)
             LabeledContent("实时活动", value: status.liveActivities ? "已开启" : "未开启")
             LabeledContent("App Group（本端）", value: status.appGroup ? "可用" : "不可用")
+            LabeledContent("系统已添加", value: installed)
             LabeledContent("最近桌面点击", value: lastTap)
             if status.appGroup {
-                LabeledContent("组件读取状态", value: status.lastRead?.formatted(date: .abbreviated, time: .standard) ?? "尚未读到")
+                LabeledContent("本端共享卡片", value: status.snapshotReadable ? "已读到数据" : "未读到数据")
+                LabeledContent("直录卡片回执", value: Status.report(status.direct))
+                LabeledContent("速记卡片回执", value: Status.report(status.configurable))
+                if let date = status.extensionTap?.date {
+                    LabeledContent("上次误投到扩展", value: date.formatted(date: .abbreviated, time: .standard))
+                }
                 Button("重新同步桌面卡片") {
-                    store.refreshWidgetAccess(forceReload: true)
-                    status = Status()
+                    refresh(forceReload: true)
                 }.disabled(!isInteractiveRun || isRequesting)
             }
 
@@ -52,19 +61,59 @@ struct WidgetAccessSection: View {
                 Text("首次使用前，请允许麦克风和语音识别，并确认实时活动已开启。申请权限不会开始录音。")
                 if !status.appGroup {
                     Text("当前签名不支持桌面回显。请给念时和小组件签入相同的 App Group。仍可点卡片录音和结束，结果保存在念时。")
-                } else if status.lastRead == nil {
-                    Text("添加小组件后仍未读到？请重新同步并返回桌面，再检查此处。若仍未连接，请检查小组件签名中的 App Group。")
+                } else if status.direct == nil && status.configurable == nil {
+                    Text("灰色卡片一直不变？移除旧卡，重新添加「念时直录」，返回桌面后再检查回执。回执只表示组件运行，不代表已开麦。")
                 }
             }
         }
         .onChange(of: scenePhase, initial: true) {
             if scenePhase == .active, !isRequesting { refresh() }
         }
+
+        if status.appGroup {
+            Section {
+                Picker("桌面助手", selection: $appearance.assistant) {
+                    Text("Bridget").tag(CaptureAssistant.bridget)
+                    Text("阿芙").tag(CaptureAssistant.alf)
+                    Text("挽昼").tag(CaptureAssistant.wanzhou)
+                }
+                Picker("卡片风格", selection: $appearance.style) {
+                    Text("荧光街头").tag(CaptureStyle.street)
+                    Text("红黑剪纸").tag(CaptureStyle.paper)
+                }
+                if styleFailed { Text("未能保存直录外观，请检查共享权限。").foregroundStyle(.red) }
+            } header: {
+                Text("念时直录 · 外观")
+            } footer: {
+                Text("同时更新所有「念时直录」卡片。「念时速记」仍在桌面长按单独编辑。")
+            }
+            .disabled(!isInteractiveRun)
+            .onChange(of: appearance) { _, value in
+                guard isInteractiveRun else { return }
+                styleFailed = !CaptureSnapshotStore.saveAppearance(value)
+                if !styleFailed { WidgetCenter.shared.reloadTimelines(ofKind: CaptureSnapshotStore.directKind) }
+            }
+        }
     }
 
-    private func refresh() {
+    private func refresh(forceReload: Bool = false) {
+        if isInteractiveRun { store.refreshWidgetAccess(forceReload: forceReload) }
         status = Status()
-        if isInteractiveRun { store.refreshWidgetAccess() }
+        guard isInteractiveRun else { return }
+        WidgetCenter.shared.getCurrentConfigurations { result in
+            let message: String
+            switch result {
+            case .failure: message = "查询失败"
+            case .success(let cards):
+                let direct = cards.filter { $0.kind == CaptureSnapshotStore.directKind }.count
+                let custom = cards.filter { $0.kind == CaptureSnapshotStore.widgetKind }.count
+                message = "直录 \(direct) · 速记 \(custom)"
+            }
+            Task { @MainActor in
+                installed = message
+                status = Status()
+            }
+        }
     }
 
     private func requestPermissions() {
@@ -93,7 +142,16 @@ struct WidgetAccessSection: View {
         let speech = SFSpeechRecognizer.authorizationStatus()
         let liveActivities = ActivityAuthorizationInfo().areActivitiesEnabled
         let appGroup = CaptureSnapshotStore.isAvailable
-        let lastRead = CaptureSnapshotStore.lastWidgetRead
+        let snapshotReadable = CaptureSnapshotStore.storedSnapshot != nil
+        let direct = CaptureSnapshotStore.receipt(.direct)
+        let configurable = CaptureSnapshotStore.receipt(.configurable)
+        let extensionTap = CaptureSnapshotStore.receipt(.extensionTap)
+
+        static func report(_ receipt: CaptureSnapshotStore.Receipt?) -> String {
+            guard let receipt else { return "暂无回执" }
+            let state = receipt.readSnapshot ? "已读" : "已运行，未读到数据"
+            return state + " · " + receipt.date.formatted(date: .omitted, time: .standard)
+        }
 
         var canRequest: Bool { microphone == .undetermined || speech == .notDetermined }
         var needsSettings: Bool { microphone == .denied || speech == .denied || !liveActivities }

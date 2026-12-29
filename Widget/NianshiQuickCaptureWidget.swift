@@ -3,20 +3,26 @@ import Foundation
 import SwiftUI
 import WidgetKit
 
-nonisolated enum CaptureStyle: String, AppEnum {
-    case street, paper
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "卡片风格"
-    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .street: "荧光街头", .paper: "红黑剪纸"
-    ]
-}
-
 struct CaptureAppearanceIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "速记卡片"
     @Parameter(title: "桌面助手", default: .bridget) var assistant: CaptureAssistant
     @Parameter(title: "卡片风格", default: .street) var style: CaptureStyle
     static var parameterSummary: some ParameterSummary {
         Summary("\(\.$assistant) · \(\.$style)")
+    }
+}
+
+// A separate kind gives WidgetKit a fresh timeline. Unlike the per-instance card,
+// the direct card has no configuration intent to resolve before the first render.
+struct NianshiDirectCaptureWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: CaptureSnapshotStore.directKind, provider: DirectCaptureProvider()) { entry in
+            QuickCaptureWidgetView(entry: entry, direct: true)
+        }
+        .configurationDisplayName("念时直录")
+        .description("点整张卡片录音，再点或停顿 4 秒结束。助手和风格在念时设置中选择。")
+        .supportedFamilies([.systemSmall, .systemMedium])
+        .contentMarginsDisabled()
     }
 }
 
@@ -42,60 +48,63 @@ private nonisolated struct QuickCaptureEntry: TimelineEntry {
     var connection: Connection = .shared
 }
 
+private extension QuickCaptureEntry {
+    static func load(_ appearance: CaptureAppearance, preview: Bool) -> Self {
+        let snapshot = preview ? CaptureSnapshot.empty : CaptureSnapshotStore.storedSnapshot
+        let now = Date.now
+        let connection: Connection = snapshot != nil ? .shared :
+            (CaptureSnapshotStore.isAvailable ? .waiting : .unavailable)
+        return Self(date: now, snapshot: snapshot?.resolved(at: now) ?? .empty,
+                    assistant: appearance.assistant, style: appearance.style, connection: connection)
+    }
+
+    func timeline(for signal: CaptureSnapshotStore.Signal, preview: Bool) -> Timeline<Self> {
+        if !preview { CaptureSnapshotStore.report(signal, readSnapshot: connection == .shared) }
+        if let expiry = snapshot.expiresAt, expiry > date {
+            // A dead app process must not strand a stale Stop button on the Home Screen.
+            let expired = Self(date: expiry, snapshot: snapshot.resolved(at: expiry),
+                               assistant: assistant, style: style, connection: connection)
+            return Timeline(entries: [self, expired], policy: .after(expiry))
+        }
+        // A first timeline can precede first launch or the first successful group write.
+        let policy: TimelineReloadPolicy = connection == .waiting ? .after(date.addingTimeInterval(300)) : .never
+        return Timeline(entries: [self], policy: policy)
+    }
+}
+
+private struct DirectCaptureProvider: TimelineProvider {
+    func placeholder(in context: Context) -> QuickCaptureEntry {
+        QuickCaptureEntry(date: .now, snapshot: .empty)
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (QuickCaptureEntry) -> Void) {
+        completion(.load(CaptureSnapshotStore.appearance(), preview: context.isPreview))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<QuickCaptureEntry>) -> Void) {
+        let current = QuickCaptureEntry.load(CaptureSnapshotStore.appearance(), preview: context.isPreview)
+        completion(current.timeline(for: .direct, preview: context.isPreview))
+    }
+}
+
 private struct QuickCaptureProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> QuickCaptureEntry {
         QuickCaptureEntry(date: .now, snapshot: .empty)
     }
 
     func snapshot(for configuration: CaptureAppearanceIntent, in context: Context) async -> QuickCaptureEntry {
-        let snapshot = context.isPreview ? CaptureSnapshot.empty : CaptureSnapshotStore.storedSnapshot
-        let now = Date.now
-        let connection: QuickCaptureEntry.Connection = snapshot != nil ? .shared :
-            (CaptureSnapshotStore.isAvailable ? .waiting : .unavailable)
-        return QuickCaptureEntry(date: now, snapshot: snapshot?.resolved(at: now) ?? .empty,
-                                 assistant: configuration.assistant, style: configuration.style, connection: connection)
+        .load(CaptureAppearance(assistant: configuration.assistant, style: configuration.style), preview: context.isPreview)
     }
 
     func timeline(for configuration: CaptureAppearanceIntent, in context: Context) async -> Timeline<QuickCaptureEntry> {
         let current = await snapshot(for: configuration, in: context)
-        if !context.isPreview && current.connection == .shared { CaptureSnapshotStore.acknowledgeRead() }
-        var entries = [current]
-        // If the host is terminated, never strand the user with a stale Stop button.
-        if let expiry = current.snapshot.expiresAt, expiry > current.date {
-            entries.append(QuickCaptureEntry(date: expiry, snapshot: current.snapshot.resolved(at: expiry),
-                                             assistant: current.assistant, style: current.style, connection: current.connection))
-            return Timeline(entries: entries, policy: .after(expiry))
-        }
-        return Timeline(entries: entries, policy: .never)
-    }
-}
-
-/// WidgetKit pre-renders both toggle positions. A tap can acknowledge the
-/// request before the main process has even launched, but only a real snapshot
-/// is allowed to say the microphone is recording or a note was saved.
-private struct RecordingCardStyle: ToggleStyle {
-    let recording: Bool
-    let connected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        Toggle(configuration)
-            .toggleStyle(.button)
-            .buttonStyle(.plain)
-            .overlay {
-                if configuration.isOn != recording {
-                    Text(connected ? (configuration.isOn ? "正在准备…" : "正在收尾…") : "正在响应…")
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        .foregroundStyle(.white)
-                        .background(Color.black.opacity(0.85), in: Capsule())
-                        .allowsHitTesting(false)
-                }
-            }
+        return current.timeline(for: .configurable, preview: context.isPreview)
     }
 }
 
 private struct QuickCaptureWidgetView: View {
     let entry: QuickCaptureEntry
+    var direct = false
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.showsWidgetContainerBackground) private var showsBackground
@@ -119,32 +128,21 @@ private struct QuickCaptureWidgetView: View {
 
     var body: some View {
         GeometryReader { geo in
-            // WidgetKit archives the control's bounds separately from the artwork.
-            // Give it one concrete rectangular label above *all* the artwork, including
-            // accented images. A tap outside a control is a request to open the app.
-            let intent = WidgetVoiceIntent(snapshot: state, assistant: entry.assistant)
-            let surface = Rectangle().fill(Color.primary.opacity(0.02))
-                .frame(width: geo.size.width, height: geo.size.height)
+            // The artwork IS the button label. No overlay toggle or opaque optimistic
+            // state: only a snapshot published by the recorder can show recording.
+            let label = face(width: geo.size.width, height: geo.size.height)
                 .contentShape(Rectangle())
             Group {
-                if busy {
-                    // Keep the full hit area during processing; never disable it.
-                    Button(intent: intent) { surface }.buttonStyle(.plain)
+                if direct && !recording && !busy {
+                    Button(intent: DirectWidgetVoiceIntent()) { label }
                 } else {
-                    Toggle(isOn: recording, intent: intent) { surface }
-                        .toggleStyle(RecordingCardStyle(recording: recording, connected: entry.connection == .shared))
+                    // A delayed Stop must carry the session token. A stale Busy never starts a take.
+                    Button(intent: WidgetVoiceIntent(snapshot: state, assistant: entry.assistant)) { label }
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: actionLabel))
             .accessibilityValue(Text(verbatim: busy ? detail : headline + "，" + detail))
-            .background {
-                face(width: geo.size.width, height: geo.size.height)
-                    .id(entry.assistant.rawValue + ":" + entry.style.rawValue)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
         }
         .containerBackground(for: .widget) {
             if fullColor { CapturePoster.ink }
@@ -160,15 +158,20 @@ private struct QuickCaptureWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) {
                     actionBadge(size: min(h * 0.31, medium ? 48 : 43))
-                        .invalidatableContent(!busy)
                     if medium { signature }
                 }
                 Spacer(minLength: 3)
-                caption
+                Group {
+                    if redaction.contains(.placeholder) {
+                        // This is static help, never a redacted user title or recording state.
+                        Text("等待桌面加载").font(.subheadline.bold()).unredacted()
+                    } else {
+                        caption
+                    }
+                }
                     .frame(maxHeight: h * (medium ? 0.45 : 0.35), alignment: .bottomLeading)
                     .id(state.phase)
                     .transition(reduceMotion ? .identity : .push(from: .bottom))
-                    .invalidatableContent(!busy)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.leading, inset)

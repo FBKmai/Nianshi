@@ -117,7 +117,7 @@ struct Preferences: View {
         List {
             WidgetAccessSection()
             Section("桌面小组件") {
-                Text("在主屏幕添加「念时速记」，长按卡片选「编辑小组件」，可分别选择 Bridget、阿芙或挽昼，以及荧光街头或红黑剪纸。")
+                Text("优先在主屏幕添加「念时直录」，在这里切换助手和风格。需要每张卡片使用不同外观时，可添加「念时速记」并长按编辑。")
                 Text("小号和中号都能点整张卡片开始录音。权限不足只提示，不自动打开念时。")
                 Text("再点一次卡片、停顿 4 秒或在实时活动中点「完成」即可结束。桌面自动结束独立于 App 内的开关。正常共享时，卡片会显示整理状态和最新分类。")
                 Label("灵感 · 蓝色", systemImage: "lightbulb.fill").foregroundStyle(.blue)

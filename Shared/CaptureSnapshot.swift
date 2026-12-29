@@ -70,6 +70,7 @@ nonisolated struct CaptureSnapshot: Codable, Equatable, Sendable {
 
 nonisolated enum CaptureSnapshotStore {
     static let widgetKind = "Nianshi.QuickCapture"
+    static let directKind = "Nianshi.DirectCapture"
 
     // The signed container is authoritative. Never fall back to private defaults or a guessed group.
     private static var sharedContainer: URL? {
@@ -90,20 +91,41 @@ nonisolated enum CaptureSnapshotStore {
         storedSnapshot(in: sharedContainer)
     }
 
-    // Only the extension writes this empty receipt, after decoding a real timeline
-    // (not a gallery preview). No content or assistant selection is logged.
-    private static func receipt(in container: URL) -> URL {
-        fileURL(in: container).deletingLastPathComponent().appending(path: "widget-read-v4")
+    // Read a small, typed file from the group. Never treat group data as a command.
+    private static func load<T: Decodable>(_ type: T.Type, from url: URL?) -> T? {
+        guard let url, let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: 4097), data.count <= 4096 else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
     }
 
-    static var lastWidgetRead: Date? {
-        guard let container = sharedContainer else { return nil }
-        return try? receipt(in: container).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    private static func auxiliary(_ name: String, in container: URL?) -> URL? {
+        container.map { fileURL(in: $0).deletingLastPathComponent().appending(path: name) }
     }
 
-    static func acknowledgeRead() {
-        guard let container = sharedContainer else { return }
-        try? Data().write(to: receipt(in: container), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    static func appearance(in container: URL? = sharedContainer) -> CaptureAppearance {
+        load(CaptureAppearance.self, from: auxiliary("direct-style.json", in: container)) ?? CaptureAppearance()
+    }
+
+    static func saveAppearance(_ value: CaptureAppearance, in container: URL? = sharedContainer) -> Bool {
+        save(value, to: auxiliary("direct-style.json", in: container))
+    }
+
+    // A real timeline request and a successful snapshot decode are different facts.
+    // Previews never write these receipts. Keep the two kinds and misrouted taps separate.
+    enum Signal: String { case direct, configurable, extensionTap }
+    struct Receipt: Codable, Equatable {
+        let date: Date
+        let readSnapshot: Bool
+    }
+
+    static func receipt(_ signal: Signal, in container: URL? = sharedContainer) -> Receipt? {
+        load(Receipt.self, from: auxiliary("widget-\(signal.rawValue)-v5.json", in: container))
+    }
+
+    static func report(_ signal: Signal, readSnapshot: Bool, in container: URL? = sharedContainer) {
+        _ = save(Receipt(date: .now, readSnapshot: readSnapshot),
+                 to: auxiliary("widget-\(signal.rawValue)-v5.json", in: container))
     }
 
     @discardableResult
@@ -111,27 +133,22 @@ nonisolated enum CaptureSnapshotStore {
         write(snapshot, to: sharedContainer, at: .now)
     }
 
-    // Use a single open file across atomic replacements. A corrupt file must not
-    // allocate unbounded memory or cause a reader to delete a newer writer's file.
     static func read(from container: URL?, at now: Date) -> CaptureSnapshot {
         storedSnapshot(in: container)?.resolved(at: now) ?? .empty
     }
 
     static func storedSnapshot(in container: URL?) -> CaptureSnapshot? {
-        guard let container, let file = try? FileHandle(forReadingFrom: fileURL(in: container)) else { return nil }
-        defer { try? file.close() }
-        let limit = 4096
-        guard let data = try? file.read(upToCount: limit + 1), data.count <= limit,
-              let snapshot = try? JSONDecoder().decode(CaptureSnapshot.self, from: data)
-        else { return nil }
-        return snapshot
+        load(CaptureSnapshot.self, from: container.map { fileURL(in: $0) })
     }
 
     static func write(_ snapshot: CaptureSnapshot, to container: URL?, at now: Date) -> Bool {
-        guard let container else { return false }
-        let url = fileURL(in: container)
+        save(snapshot.resolved(at: now), to: container.map { fileURL(in: $0) })
+    }
+
+    private static func save<T: Encodable>(_ value: T, to url: URL?) -> Bool {
+        guard let url else { return false }
         do {
-            let data = try JSONEncoder().encode(snapshot.resolved(at: now))
+            let data = try JSONEncoder().encode(value)
             // Exclude our own directory before writing, so atomic file replacement
             // cannot lose the backup exclusion or affect other App Group data.
             var directory = url.deletingLastPathComponent()

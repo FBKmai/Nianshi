@@ -195,7 +195,7 @@ extension Notebook {
             widgetStatus = CaptureSnapshot(phase: .setup, date: .distantPast)
         }
         publishVoiceSnapshot()
-        if forceReload { WidgetCenter.shared.reloadTimelines(ofKind: CaptureSnapshotStore.widgetKind) }
+        if forceReload { Self.reloadCaptureCards() }
     }
 
     func publishVoiceSnapshot(retry: Bool = true) {
@@ -219,7 +219,12 @@ extension Notebook {
         guard CaptureSnapshotStore.isAvailable else { return false }
         if CaptureSnapshotStore.storedSnapshot == snapshot { return true }
         guard CaptureSnapshotStore.write(snapshot) else { return false }
-        WidgetCenter.shared.reloadTimelines(ofKind: CaptureSnapshotStore.widgetKind)
+        reloadCaptureCards()
         return true
+    }
+
+    private static func reloadCaptureCards() {
+        WidgetCenter.shared.reloadTimelines(ofKind: CaptureSnapshotStore.directKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: CaptureSnapshotStore.widgetKind)
     }
 }

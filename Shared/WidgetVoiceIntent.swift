@@ -10,6 +10,19 @@ nonisolated enum CaptureAssistant: String, AppEnum, Codable {
     ]
 }
 
+nonisolated enum CaptureStyle: String, AppEnum, Codable {
+    case street, paper
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "卡片风格"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .street: "荧光街头", .paper: "红黑剪纸"
+    ]
+}
+
+nonisolated struct CaptureAppearance: Codable, Equatable {
+    var assistant: CaptureAssistant = .bridget
+    var style: CaptureStyle = .street
+}
+
 nonisolated enum WidgetVoiceRoute {
     static let url = URL(string: "nianshi://widget-voice")!
 
@@ -20,6 +33,26 @@ nonisolated enum WidgetVoiceRoute {
     }
 }
 
+// No configuration or parameter resolution is needed for the direct card's first tap.
+// The app owns the microphone, including when a second tap arrives on a stale entry.
+struct DirectWidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "念时直录"
+    static let isDiscoverable = false
+    static let openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static let supportedModes: IntentModes = .background
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+    #if !NIANSHI_SDK26
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
+
+    @MainActor func perform() async throws -> some IntentResult {
+        try await performWidgetTap(command: "start", assistant: nil)
+        return .result()
+    }
+}
+
 struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "桌面语音速记"
     static let isDiscoverable = false
@@ -27,8 +60,10 @@ struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     @available(iOS 26.0, *)
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+    #if !NIANSHI_SDK26
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @Parameter(title: "录音标记", default: "start") var command: String
     @Parameter(title: "桌面助手", default: .bridget) var assistant: CaptureAssistant
@@ -43,22 +78,27 @@ struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     }
 
     @MainActor func perform() async throws -> some IntentResult {
-        #if NIANSHI_APP
-        // The card may be one or more timeline updates behind the microphone.
-        // Only the recorder in the app process can decide what this tap means.
-        do {
-            let recorder = try Notebook.current().widgetRecorder
-            await recorder.handleWidgetTap(command: command, assistant: assistant)
-            WidgetTapReport.save(recorder.tapDescription)
-        } catch {
-            WidgetTapReport.save("无法打开本地记录")
-            _ = Notebook.writeVoiceSnapshot(CaptureSnapshot(phase: .failed))
-        }
-        #else
-        try requireMainApp()
-        #endif
+        try await performWidgetTap(command: command, assistant: assistant)
         return .result()
     }
+}
+
+@MainActor private func performWidgetTap(command: String, assistant: CaptureAssistant?) async throws {
+    #if NIANSHI_APP
+    // Record delivery before database startup, Live Activity creation or audio setup.
+    WidgetTapReport.save("已收到，正在准备")
+    do {
+        let recorder = try Notebook.current().widgetRecorder
+        let selected = assistant ?? CaptureSnapshotStore.appearance().assistant
+        await recorder.handleWidgetTap(command: command, assistant: selected)
+        WidgetTapReport.save(recorder.tapDescription)
+    } catch {
+        WidgetTapReport.save("无法打开本地记录")
+        _ = Notebook.writeVoiceSnapshot(CaptureSnapshot(phase: .failed))
+    }
+    #else
+    try requireMainApp()
+    #endif
 }
 
 struct FinishWidgetRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
@@ -67,8 +107,10 @@ struct FinishWidgetRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static let openAppWhenRun = false
     @available(iOS 26.0, *)
     static let supportedModes: IntentModes = .background
+    #if !NIANSHI_SDK26
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @Parameter(title: "本次录音") var sessionID: String
     init() {}
@@ -90,5 +132,8 @@ private enum WidgetVoiceError: LocalizedError {
 }
 
 #if !NIANSHI_APP
-private func requireMainApp() throws { throw WidgetVoiceError.needsApp }
+private func requireMainApp() throws {
+    CaptureSnapshotStore.report(.extensionTap, readSnapshot: false)
+    throw WidgetVoiceError.needsApp
+}
 #endif

@@ -16,11 +16,13 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
     groups.add(group)
     metadata = json.loads(ipa.read(path+'Metadata.appintents/extract.actionsdata'))
     actions = metadata['actions']
-    required = {'QuickCaptureIntent', 'WidgetVoiceIntent', 'FinishWidgetRecordingIntent'}
+    recording_actions = {'DirectWidgetVoiceIntent', 'WidgetVoiceIntent', 'FinishWidgetRecordingIntent'}
+    required = {'QuickCaptureIntent'} | recording_actions
     assert required.issubset(actions), (path, required.difference(actions))
-    # The Control Center OpenIntent remains separate. Both Home Screen actions
+    # The Control Center OpenIntent remains separate. All recording actions
     # must be background-only in the compiled metadata, not just the source.
-    for action in ('WidgetVoiceIntent', 'FinishWidgetRecordingIntent'):
+    assert not actions['DirectWidgetVoiceIntent'].get('parameters'), 'direct tap must have no parameters'
+    for action in recording_actions:
         intent = actions[action]
         assert intent['openAppWhenRun'] is False and intent['supportedModes'] == 1, (path, action, 'not background-only')
         protocols = intent['systemProtocols']
@@ -34,6 +36,7 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
         assert info['NSSupportsLiveActivities'] is True and 'audio' in info['UIBackgroundModes']
         assert all('NS'+p+'UsageDescription' in info for p in ['CalendarsFullAccess','CalendarsWriteOnlyAccess','Microphone','SpeechRecognition'])
     else:
+        assert b'Nianshi.DirectCapture' in code and b'Nianshi.QuickCapture' in code
         appearance = actions['CaptureAppearanceIntent']
         assert 'com.apple.link.systemProtocol.WidgetConfiguration' in appearance['systemProtocols']
         assert {p['name'] for p in appearance['parameters']} == {'assistant', 'style'}

@@ -101,8 +101,49 @@ final class CaptureSnapshotTests: XCTestCase {
 
     func testUnavailableContainerDoesNotRequireSigningOrFallbackStorage() {
         XCTAssertEqual(Store.widgetKind, "Nianshi.QuickCapture")
+        XCTAssertNotEqual(Store.widgetKind, Store.directKind)
         XCTAssertEqual(Store.read(from: nil, at: start), .empty)
         XCTAssertFalse(Store.write(CaptureSnapshot(phase: .recording, date: start), to: nil, at: start))
+        XCTAssertFalse(Store.saveAppearance(CaptureAppearance(style: .paper), in: nil))
+        XCTAssertEqual(Store.appearance(in: nil), CaptureAppearance())
+        XCTAssertNil(Store.receipt(.direct, in: nil))
+    }
+
+    func testDirectCardHasIndependentStyleWithoutOverwritingVoiceResult() throws {
+        let container = temporaryContainer()
+        let snapshot = CaptureSnapshot(phase: .result, category: .idea, title: "桌面标题", date: start)
+        XCTAssertTrue(Store.write(snapshot, to: container, at: start))
+        XCTAssertFalse(DirectWidgetVoiceIntent.openAppWhenRun)
+        XCTAssertEqual(Store.appearance(in: container), CaptureAppearance())
+        for assistant in [CaptureAssistant.alf, .wanzhou, .bridget] {
+            for style in [CaptureStyle.paper, .street] {
+                let value = CaptureAppearance(assistant: assistant, style: style)
+                XCTAssertTrue(Store.saveAppearance(value, in: container))
+                XCTAssertEqual(Store.appearance(in: container), value)
+            }
+        }
+        let url = Store.fileURL(in: container).deletingLastPathComponent().appending(path: "direct-style.json")
+        try Data(repeating: 0x20, count: 4097).write(to: url)
+        XCTAssertEqual(Store.appearance(in: container), CaptureAppearance())
+        XCTAssertEqual(Store.storedSnapshot(in: container), snapshot)
+    }
+
+    func testTimelineReceiptsDistinguishMissingDataAndMisroutedTaps() throws {
+        let container = temporaryContainer()
+        Store.report(.direct, readSnapshot: false, in: container)
+        XCTAssertEqual(Store.receipt(.direct, in: container)?.readSnapshot, false)
+        XCTAssertNil(Store.receipt(.configurable, in: container))
+        XCTAssertNil(Store.storedSnapshot(in: container))
+        XCTAssertTrue(Store.write(.empty, to: container, at: start))
+        Store.report(.direct, readSnapshot: true, in: container)
+        let read = try XCTUnwrap(Store.receipt(.direct, in: container))
+        XCTAssertTrue(read.readSnapshot)
+        Store.report(.configurable, readSnapshot: false, in: container)
+        Store.report(.extensionTap, readSnapshot: false, in: container)
+        XCTAssertEqual(Store.receipt(.direct, in: container), read)
+        XCTAssertNotNil(Store.receipt(.extensionTap, in: container))
+        XCTAssertEqual(Store.receipt(.configurable, in: container)?.readSnapshot, false)
+        XCTAssertEqual(Store.storedSnapshot(in: container), .empty)
     }
 
     private func temporaryContainer() -> URL {
