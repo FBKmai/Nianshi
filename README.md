@@ -8,7 +8,7 @@
 
 ## 桌面语音速记
 
-iOS 18 起小号和中号均使用整卡后台按钮。点一下录音，再点结束或停顿约 4 秒，原地显示识别与分类，不自动切换到 App。首次先在「设置 → 语音与快捷入口」授权。长按卡片选「编辑小组件」，每张卡可单独选择桌面助手（Bridget、阿芙、挽昼）和主题（荧光街头、红黑剪纸）。多张卡共享同一次录音。记录先存入独立收件箱，再由 AI 或本地规则整理。使用及签名要求见[使用指南](Docs/Guide.md)。
+iOS 18 起小号和中号均使用整卡后台开关。点一下录音，再点结束或停顿约 4 秒，原地显示识别与分类，不自动切换到 App。首次先在「设置 → 语音与快捷入口」授权，安装卡片后在这里检查「最近桌面点击」与「组件读取状态」。长按卡片选「编辑小组件」，每张卡可单独选择桌面助手（Bridget、阿芙、挽昼）和主题（荧光街头、红黑剪纸）。多张卡共享同一次录音。记录先存入独立收件箱，再由 AI 或本地规则整理。使用及签名要求见[使用指南](Docs/Guide.md)。
 
 ## 从源码构建
 
@@ -22,7 +22,7 @@ open Nianshi.xcodeproj
 
 选择 Nianshi scheme。模拟器上可直接 Run。真机需要在主应用和 `NianshiWidget` 两个 target 里选择同一个签名团队，并使用该团队可用的唯一 Bundle ID，扩展 ID 需要保留主应用前缀。更换团队或签名标识可能导致旧数据和密钥无法访问。
 
-**共享摘要**：两端的 App ID 和描述文件须包含同一个 App Group。默认 `NIANSHI_APP_GROUP_ID=group.com.fbkmai.nianshi`。XcodeGen 会生成双方的 entitlements 与 Info.plist，请在 `project.yml` 改组名后重新生成。不要移动原 SwiftData 数据库到组容器。扩展只读取一个摘要文件。
+**共享摘要**：两端的 App ID 和描述文件须包含同一个 App Group。默认 `NIANSHI_APP_GROUP_ID=group.com.fbkmai.nianshi`。XcodeGen 会生成双方的 entitlements 与 Info.plist，请在 `project.yml` 改组名后重新生成。不要移动原 SwiftData 数据库到组容器。扩展只读取摘要，再写入一个空文件，用修改时间标识最近一次成功读取。
 
 ### 持续集成
 

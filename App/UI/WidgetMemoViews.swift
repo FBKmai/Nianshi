@@ -80,7 +80,8 @@ private struct WidgetMemoSheet: View {
                 } header: {
                     Text("语音原文 · \(item.reference.formatted(date: .abbreviated, time: .shortened))")
                 }
-                if edits.isEmpty { recovery } else { fields }
+                if edits.isEmpty || item.problem != nil { recovery }
+                if !edits.isEmpty { fields }
                 Section {
                     Button("丢弃这笔语音", role: .destructive) { confirmDiscard = true }
                         .confirmationDialog("丢弃这笔语音及其全部内容？", isPresented: $confirmDiscard, titleVisibility: .visible) {
@@ -144,10 +145,12 @@ private struct WidgetMemoSheet: View {
                 store.retryVoice(memo)
                 dismiss()
             }
-            Button("手动编辑", systemImage: "square.and.pencil") {
-                let raw = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let title = String(raw.prefix(while: { !$0.isNewline }).prefix(40))
-                edits = store.voiceEdits([Proposal(kind: .task, title: title, note: title == raw ? "" : raw)])
+            if edits.isEmpty {
+                Button("手动编辑", systemImage: "square.and.pencil") {
+                    let raw = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = String(raw.prefix(while: { !$0.isNewline }).prefix(40))
+                    edits = store.voiceEdits([Proposal(kind: .task, title: title, note: title == raw ? "" : raw)])
+                }
             }
         }
     }

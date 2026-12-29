@@ -5,6 +5,40 @@ import Speech
 import SwiftData
 import UIKit
 
+/// Only the time and the outcome of the last desktop tap live in the private
+/// app container. Neither transcripts nor system errors are diagnostic data.
+enum WidgetTapReport {
+    static let key = "lastWidgetTap"
+
+    static func save(_ status: String) {
+        let time = Date.now.formatted(date: .abbreviated, time: .standard)
+        UserDefaults.standard.set("\(time) · \(status)", forKey: key)
+    }
+}
+
+/// Measure pauses on a monotonic clock. Once recognition is producing text,
+/// a constant fan or background music must not keep the take alive for a minute.
+struct WidgetPauseTimer {
+    let automatic: Bool
+    private var words = ""
+    private var previousLevel = 0.0
+    private var lastVoice: Duration = .zero
+
+    init(automatic: Bool) { self.automatic = automatic }
+
+    mutating func shouldFinish(elapsed: Duration, transcript: String, level: Double) -> Bool {
+        // A new burst just before the deadline may not have a transcript yet.
+        let speechOnset = level >= 0.37 && (previousLevel < 0.30 || level - previousLevel >= 0.12)
+        previousLevel = level
+        if transcript != words || speechOnset || (words.isEmpty && level >= 0.37) {
+            words = transcript
+            lastVoice = elapsed
+        }
+        return elapsed >= .seconds(60) || (words.isEmpty && elapsed >= .seconds(12)) ||
+            (automatic && elapsed - lastVoice >= .seconds(4))
+    }
+}
+
 /// One microphone owner for the app-side AppIntent, Live Activity and legacy
 /// sheet. Neither a widget timeline nor a disappearing view owns this work.
 @MainActor final class WidgetRecorder: ObservableObject {
@@ -40,10 +74,31 @@ import UIKit
         ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
-    /// Only the foreground settings screen may request permissions. A failed tap
-    /// changes the card, never the active scene or the foreground capture inbox.
-    func startFromWidget(assistant: CaptureAssistant) async {
-        guard !occupied, store.voiceSnapshot().resolved(at: .now).phase != .processing else { return }
+    var tapDescription: String {
+        if store.widgetStatus?.phase == .setup { return "需要授权" }
+        switch phase {
+        case .starting: return "准备录音"
+        case .listening: return "已开始录音"
+        case .finishing, .submitted: return "正在整理"
+        case .failure(let message): return message
+        case .idle: return "已收到点击"
+        }
+    }
+
+    /// The same idle button can arrive twice before WidgetKit redraws, or
+    /// indefinitely when a re-signed widget has no shared container. Treat it
+    /// as a toggle. An explicit stop, however, may only stop its own session.
+    func handleWidgetTap(command: String, assistant: CaptureAssistant) async {
+        guard command != "busy", phase != .starting, phase != .finishing else { return }
+        if command != "start" {
+            finishIfCurrent(command)
+            return
+        }
+        if phase == .listening {
+            finish()
+            return
+        }
+        guard store.voiceSnapshot().resolved(at: .now).phase != .processing else { return }
         guard Self.hasWidgetAccess else { store.refreshWidgetAccess(); return }
         await start(VoiceRecorder(liveActivity: true), widgetAssistant: assistant)
     }
@@ -81,27 +136,24 @@ import UIKit
             self?.finish()
         }
         store.publishVoiceSnapshot()
-        let autoStop = UserDefaults.standard.object(forKey: "endOnPause") as? Bool ?? true
+        let autoStop = widgetAssistant != nil || (UserDefaults.standard.object(forKey: "endOnPause") as? Bool ?? true)
         watch = Task { @MainActor [weak self] in
             let clock = ContinuousClock()
             let start = clock.now
-            var words = "", lastVoice = start, lastSaved = start
+            var timer = WidgetPauseTimer(automatic: autoStop)
+            var lastSaved = start
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
                 guard let self, self.input === recorder, self.phase == .listening else { return }
                 if let activity = self.activity, activity.activityState != .active {
                     self.finish(); return
                 }
-                if recorder.transcript != words || recorder.level >= 0.37 {
-                    words = recorder.transcript; lastVoice = clock.now
-                }
+                let words = recorder.transcript
                 if !words.isEmpty && (self.checkpoint == nil || lastSaved.duration(to: clock.now) >= .seconds(2)) {
                     self.checkpoint = self.store.checkpointVoice(words, reference: self.started, previous: self.checkpoint)
                     lastSaved = clock.now
                 }
-                let elapsed = start.duration(to: clock.now)
-                if elapsed >= .seconds(60) || (words.isEmpty && elapsed >= .seconds(12)) ||
-                    (autoStop && !words.isEmpty && lastVoice.duration(to: clock.now) >= .seconds(4)) {
+                if timer.shouldFinish(elapsed: start.duration(to: clock.now), transcript: words, level: recorder.level) {
                     self.finish(); return
                 }
             }
@@ -135,6 +187,7 @@ import UIKit
         }
         store.widgetStatus = CaptureSnapshot(phase: .processing)
         store.publishVoiceSnapshot()
+        input.stopInput()
         Task { @MainActor [input] in
             let final = await input.finish()
             guard self.input === input, phase == .finishing else { return }

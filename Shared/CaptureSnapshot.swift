@@ -84,8 +84,26 @@ nonisolated enum CaptureSnapshotStore {
 
     static var isAvailable: Bool { sharedContainer != nil }
 
-    static func read() -> CaptureSnapshot {
-        read(from: sharedContainer, at: .now)
+    // The host must distinguish a real idle entry from a missing file. Otherwise
+    // first launch with permissions granted never writes anything for the widget.
+    static var storedSnapshot: CaptureSnapshot? {
+        storedSnapshot(in: sharedContainer)
+    }
+
+    // Only the extension writes this empty receipt, after decoding a real timeline
+    // (not a gallery preview). No content or assistant selection is logged.
+    private static func receipt(in container: URL) -> URL {
+        fileURL(in: container).deletingLastPathComponent().appending(path: "widget-read-v4")
+    }
+
+    static var lastWidgetRead: Date? {
+        guard let container = sharedContainer else { return nil }
+        return try? receipt(in: container).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
+
+    static func acknowledgeRead() {
+        guard let container = sharedContainer else { return }
+        try? Data().write(to: receipt(in: container), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     @discardableResult
@@ -96,13 +114,17 @@ nonisolated enum CaptureSnapshotStore {
     // Use a single open file across atomic replacements. A corrupt file must not
     // allocate unbounded memory or cause a reader to delete a newer writer's file.
     static func read(from container: URL?, at now: Date) -> CaptureSnapshot {
-        guard let container, let file = try? FileHandle(forReadingFrom: fileURL(in: container)) else { return .empty }
+        storedSnapshot(in: container)?.resolved(at: now) ?? .empty
+    }
+
+    static func storedSnapshot(in container: URL?) -> CaptureSnapshot? {
+        guard let container, let file = try? FileHandle(forReadingFrom: fileURL(in: container)) else { return nil }
         defer { try? file.close() }
         let limit = 4096
         guard let data = try? file.read(upToCount: limit + 1), data.count <= limit,
               let snapshot = try? JSONDecoder().decode(CaptureSnapshot.self, from: data)
-        else { return .empty }
-        return snapshot.resolved(at: now)
+        else { return nil }
+        return snapshot
     }
 
     static func write(_ snapshot: CaptureSnapshot, to container: URL?, at now: Date) -> Bool {

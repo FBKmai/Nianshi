@@ -74,7 +74,7 @@ struct Preferences: View {
                     NavigationLink { AISettingsView(service: store.ai) } label: {
                         Label("AI 服务与默认模型", systemImage: "sparkles")
                     }.accessibilityIdentifier("aiSettings")
-                    Toggle("停顿 4 秒自动结束录音", isOn: $endOnPause)
+                    Toggle("App 内停顿 4 秒自动结束录音", isOn: $endOnPause)
                     Toggle("每次保存前核对", isOn: $review)
                     NavigationLink { shortcutHelp } label: { Label("语音与快捷入口", systemImage: "mic") }.accessibilityIdentifier("shortcutGuide")
                 } header: { Text("智能速记") } footer: { Text("默认只在内容或日期不确定时询问。AI 仅接收速记文字；未配置时也能手动分类保存。") }
@@ -119,7 +119,7 @@ struct Preferences: View {
             Section("桌面小组件") {
                 Text("在主屏幕添加「念时速记」，长按卡片选「编辑小组件」，可分别选择 Bridget、阿芙或挽昼，以及荧光街头或红黑剪纸。")
                 Text("小号和中号都能点整张卡片开始录音。权限不足只提示，不自动打开念时。")
-                Text("说完可再点一次卡片，或在实时活动中点「完成」。App Group 不可用时，桌面不显示摘要，手动结束只能在实时活动中点「完成」。开启停顿自动结束时，停顿 4 秒也会结束录音。")
+                Text("再点一次卡片、停顿 4 秒或在实时活动中点「完成」即可结束。桌面自动结束独立于 App 内的开关。正常共享时，卡片会显示整理状态和最新分类。")
                 Label("灵感 · 蓝色", systemImage: "lightbulb.fill").foregroundStyle(.blue)
                 Label("待办／提醒 · 橙色", systemImage: "checklist").foregroundStyle(.orange)
                 Toggle("隐藏桌面摘要", isOn: $hideWidgetTitle)

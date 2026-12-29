@@ -102,8 +102,7 @@ extension Notebook {
                 }
             } catch {
                 guard !Task.isCancelled, voiceJobs[id] === job else { return }
-                memo.problem = "整理未完成。请检查网络和 AI 设置，或直接编辑保存。"
-                persist()
+                keepForReview(memo, problem: "AI 整理未完成。")
             }
         }
     }
@@ -112,11 +111,21 @@ extension Notebook {
         guard let job = voiceJobs.removeValue(forKey: id) else { return }
         job.task?.cancel()
         if let memo = voiceMemos.first(where: { $0.id == id }) {
-            memo.problem = "后台时间已用完，原文已保留。"
-            persist()
+            keepForReview(memo, problem: "后台时间已用完。")
         }
         publishVoiceSnapshot()
         job.lease.end()
+    }
+
+    // Only a complete, submitted take is eligible. On provider failure keep
+    // the original, offer a local category, and never auto-commit or schedule it.
+    private func keepForReview(_ memo: VoiceMemo, problem: String) {
+        if memo.suggestions.isEmpty, var local = LocalVoiceClassifier.classify(memo.text) {
+            local.needsReview = true
+            memo.suggestionData = try? JSONEncoder().encode([local])
+        }
+        memo.problem = problem + "原文已保留，请核对分类或重试。"
+        persist()
     }
 
     func voiceEdits(_ proposals: [Proposal]) -> [EditBuffer] {
@@ -178,13 +187,15 @@ extension Notebook {
         return .task
     }
 
-    func refreshWidgetAccess() {
+    func refreshWidgetAccess(forceReload: Bool = false) {
+        if forceReload { lastSnapshot = nil }
         if WidgetRecorder.hasWidgetAccess {
             if widgetStatus?.phase == .setup { widgetStatus = nil }
         } else if widgetStatus == nil || widgetStatus?.phase == .failed {
             widgetStatus = CaptureSnapshot(phase: .setup, date: .distantPast)
         }
         publishVoiceSnapshot()
+        if forceReload { WidgetCenter.shared.reloadTimelines(ofKind: CaptureSnapshotStore.widgetKind) }
     }
 
     func publishVoiceSnapshot(retry: Bool = true) {
@@ -206,7 +217,7 @@ extension Notebook {
 
     static func writeVoiceSnapshot(_ snapshot: CaptureSnapshot) -> Bool {
         guard CaptureSnapshotStore.isAvailable else { return false }
-        if CaptureSnapshotStore.read() == snapshot { return true }
+        if CaptureSnapshotStore.storedSnapshot == snapshot { return true }
         guard CaptureSnapshotStore.write(snapshot) else { return false }
         WidgetCenter.shared.reloadTimelines(ofKind: CaptureSnapshotStore.widgetKind)
         return true

@@ -358,7 +358,8 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(starting.phase, .starting)
         XCTAssertEqual(store.widgetStatus, starting)
         XCTAssertTrue(rig.inputs.isEmpty)
-        widget.finishIfCurrent(WidgetVoiceIntent(snapshot: starting).command)
+        await widget.handleWidgetTap(command: WidgetVoiceIntent(snapshot: starting).command, assistant: .alf)
+        await widget.handleWidgetTap(command: "start", assistant: .alf)
         await widget.start(duplicate.recorder)
         XCTAssertEqual(widget.phase, .starting)
         XCTAssertEqual(store.lastSnapshot, starting)
@@ -368,6 +369,67 @@ final class VoiceTests: XCTestCase {
         await start.value
         XCTAssertEqual(rig.inputs.count, 1)
         XCTAssertEqual(store.lastSnapshot, CaptureSnapshot(phase: .recording, date: starting.date))
+    }
+
+    func testWidgetStopsAfterFourQuietSecondsOrAfterTheLastWordsEvenWithSteadyNoise() {
+        var timer = WidgetPauseTimer(automatic: true)
+        XCTAssertFalse(timer.shouldFinish(elapsed: .milliseconds(3999), transcript: "", level: 0))
+        XCTAssertTrue(timer.shouldFinish(elapsed: .seconds(4), transcript: "", level: 0))
+        timer = WidgetPauseTimer(automatic: true)
+        XCTAssertFalse(timer.shouldFinish(elapsed: .seconds(3), transcript: "", level: 0.7))
+        XCTAssertFalse(timer.shouldFinish(elapsed: .seconds(4), transcript: "灵感", level: 0.7))
+        XCTAssertFalse(timer.shouldFinish(elapsed: .seconds(7), transcript: "灵感，声音地图", level: 0.7))
+        XCTAssertFalse(timer.shouldFinish(elapsed: .milliseconds(10999), transcript: "灵感，声音地图", level: 0.7))
+        XCTAssertTrue(timer.shouldFinish(elapsed: .seconds(11), transcript: "灵感，声音地图", level: 0.7))
+        timer = WidgetPauseTimer(automatic: true)
+        XCTAssertFalse(timer.shouldFinish(elapsed: .seconds(1), transcript: "记得", level: 0.1))
+        XCTAssertFalse(timer.shouldFinish(elapsed: .seconds(5), transcript: "记得", level: 0.8))
+        XCTAssertFalse(timer.shouldFinish(elapsed: .seconds(6), transcript: "记得买花", level: 0.2))
+        XCTAssertTrue(timer.shouldFinish(elapsed: .seconds(10), transcript: "记得买花", level: 0))
+        timer = WidgetPauseTimer(automatic: false)
+        XCTAssertFalse(timer.shouldFinish(elapsed: .seconds(1), transcript: "待办", level: 0))
+        XCTAssertFalse(timer.shouldFinish(elapsed: .seconds(5), transcript: "待办", level: 0))
+        XCTAssertTrue(timer.shouldFinish(elapsed: .seconds(60), transcript: "待办", level: 1))
+    }
+
+    @MainActor
+    func testStaleIdleTapStopsBeforeReturningAndPublishesLatestClassification() async throws {
+        let store = try Notebook(preview: true)
+        let widget = store.widgetRecorder
+        store.reviewEveryVoice = { false }
+        store.voiceParserOverride = { text, _ in [try XCTUnwrap(LocalVoiceClassifier.classify(text))] }
+        var history: [CaptureSnapshot] = []
+        store.snapshotSink = { history.append($0); return true }
+        let oldCard = WidgetVoiceIntent(snapshot: .empty, assistant: .alf)
+        let samples: [(String, CaptureSnapshot.Category, String)] = [
+            ("灵感，做一张能听的地图", .idea, "做一张能听的地图"), ("记得寄出样品", .task, "寄出样品")
+        ]
+        for (text, category, title) in samples {
+            let rig = VoiceRig()
+            await widget.start(rig.recorder)
+            let input = try XCTUnwrap(rig.inputs.last)
+            input.words(text, at: 1)
+            await widget.handleWidgetTap(command: "busy", assistant: .alf)
+            XCTAssertEqual(widget.phase, .listening)
+            await widget.handleWidgetTap(command: oldCard.command, assistant: oldCard.assistant)
+            XCTAssertEqual(input.endAudioCalls, 1)
+            XCTAssertFalse(rig.recorder.isRecording)
+            XCTAssertEqual(history.last?.phase, .processing)
+            await widget.handleWidgetTap(command: oldCard.command, assistant: oldCard.assistant)
+            let result = XCTestExpectation(description: "分类完成")
+            store.snapshotSink = { snapshot in
+                history.append(snapshot)
+                if snapshot.phase == .result { result.fulfill() }
+                return true
+            }
+            input.words(text, at: 2, final: true)
+            await waitFor([result])
+            XCTAssertEqual(history.suffix(4).map(\.phase), [.starting, .recording, .processing, .result])
+            XCTAssertEqual(history.last?.category, category)
+            XCTAssertEqual(history.last?.title, title)
+        }
+        XCTAssertEqual(store.visible.count, 2)
+        XCTAssertTrue(store.voiceMemos.isEmpty)
     }
 
     @MainActor
@@ -455,11 +517,12 @@ final class VoiceTests: XCTestCase {
         gate.reply(true)
         await job.value
 
-        XCTAssertEqual(snapshots.map(\.phase), [.starting, .recording, .processing, .failed])
+        XCTAssertEqual(snapshots.map(\.phase), [.starting, .recording, .processing, .review])
+        XCTAssertEqual(snapshots.last?.title, "明天交报告")
         XCTAssertTrue(store.processingVoiceIDs.isEmpty)
         XCTAssertEqual(store.voiceMemos.map(\.text), ["明天交报告。"])
         XCTAssertNotNil(store.voiceMemos.first?.problem)
-        XCTAssertTrue(store.voiceMemos.first?.suggestions.isEmpty == true)
+        XCTAssertTrue(store.voiceMemos.first?.suggestions.first?.needsReview == true)
         XCTAssertTrue(store.records.isEmpty)
     }
 

@@ -160,6 +160,12 @@ final class VoiceRecorder: ObservableObject {
         }
     }
 
+    /// An intent must release the input before it returns, even when draining
+    /// the recognizer continues in a separate task. beginDrain is idempotent.
+    func stopInput() {
+        if let take { beginDrain(take) }
+    }
+
     /// Stops microphone capture immediately, then waits for the final recognition result or a bounded fallback.
     func finish() async -> String {
         guard let active = take else { return transcript }

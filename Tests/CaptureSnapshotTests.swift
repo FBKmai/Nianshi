@@ -92,10 +92,11 @@ final class CaptureSnapshotTests: XCTestCase {
         XCTAssertEqual(command.assistant, .alf)
         XCTAssertFalse(WidgetVoiceIntent.openAppWhenRun)
         XCTAssertFalse(FinishWidgetRecordingIntent.openAppWhenRun)
-        for phase in [CaptureSnapshot.Phase.starting, .processing] {
-            let busy = CaptureSnapshot(phase: phase, date: start)
-            XCTAssertEqual(WidgetVoiceIntent(snapshot: busy).command, "busy")
+        for phase in [CaptureSnapshot.Phase.starting, .recording] {
+            let take = CaptureSnapshot(phase: phase, date: start)
+            XCTAssertEqual(WidgetVoiceIntent(snapshot: take).command, WidgetVoiceRoute.token(start))
         }
+        XCTAssertEqual(WidgetVoiceIntent(snapshot: .init(phase: .processing)).command, "busy")
     }
 
     func testUnavailableContainerDoesNotRequireSigningOrFallbackStorage() {
@@ -108,6 +109,13 @@ final class CaptureSnapshotTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return directory
+    }
+
+    func testNewContainerIsNotMistakenForAnIdleConnectedCard() {
+        let container = temporaryContainer()
+        XCTAssertNil(Store.storedSnapshot(in: container))
+        XCTAssertTrue(Store.write(.empty, to: container, at: start))
+        XCTAssertEqual(Store.storedSnapshot(in: container), CaptureSnapshot.empty)
     }
 
     func testDurableStorageExcludesOnlySnapshotDirectoryFromBackup() throws {

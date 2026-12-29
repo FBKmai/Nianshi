@@ -36,19 +36,23 @@ struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     init(snapshot: CaptureSnapshot, assistant: CaptureAssistant = .bridget) {
         self.assistant = assistant
         switch snapshot.phase {
-        case .recording: command = WidgetVoiceRoute.token(snapshot.date)
-        case .starting, .processing: command = "busy"
+        case .starting, .recording: command = WidgetVoiceRoute.token(snapshot.date)
+        case .processing: command = "busy"
         case .setup, .idle, .result, .review, .failed: command = "start"
         }
     }
 
     @MainActor func perform() async throws -> some IntentResult {
         #if NIANSHI_APP
-        // Keep a button even on a busy card: an uncovered area can launch the app.
-        if command != "busy" {
+        // The card may be one or more timeline updates behind the microphone.
+        // Only the recorder in the app process can decide what this tap means.
+        do {
             let recorder = try Notebook.current().widgetRecorder
-            if command == "start" { await recorder.startFromWidget(assistant: assistant) }
-            else { recorder.finishIfCurrent(command) }
+            await recorder.handleWidgetTap(command: command, assistant: assistant)
+            WidgetTapReport.save(recorder.tapDescription)
+        } catch {
+            WidgetTapReport.save("无法打开本地记录")
+            _ = Notebook.writeVoiceSnapshot(CaptureSnapshot(phase: .failed))
         }
         #else
         try requireMainApp()

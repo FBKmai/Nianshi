@@ -16,10 +16,16 @@ struct CapturePoster: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            if fullColor { backdrop } else { Color.clear }
+            if fullColor {
+                backdrop
+            } else {
+                // Tinted and clear Home Screens remove background colors. Keep
+                // the silhouettes of the stripes / cut paper behind the portrait.
+                backdrop.opacity(0.20).widgetAccentable()
+            }
             Image(assistant.rawValue)
                 .resizable()
-                .widgetAccentedRenderingMode(.accentedDesaturated)
+                .widgetAccentedRenderingMode(fullColor ? .fullColor : .accentedDesaturated)
                 .scaledToFit()
                 .frame(width: artWidth)
                 .shadow(color: fullColor ? .white : .clear, radius: 0, x: -2, y: 1)
@@ -30,13 +36,20 @@ struct CapturePoster: View {
                     else { LinearGradient(stops: [.init(color: .black, location: 0.68), .init(color: .clear, location: 0.84)],
                                           startPoint: .top, endPoint: .bottom) }
                 }
+                .allowsHitTesting(false)
             if !medium && fullColor {
                 // An angled opaque text bed keeps the title clear of the cropped shoulders.
                 Canvas { context, size in
                     let w = size.width, h = size.height
                     let edge = Path { path in
                         path.move(to: CGPoint(x: 0, y: h * 0.53))
-                        path.addLine(to: CGPoint(x: w, y: h * 0.60))
+                        if style == .paper {
+                            path.addLine(to: CGPoint(x: w * 0.40, y: h * 0.60))
+                            path.addLine(to: CGPoint(x: w * 0.58, y: h * 0.49))
+                            path.addLine(to: CGPoint(x: w, y: h * 0.55))
+                        } else {
+                            path.addLine(to: CGPoint(x: w, y: h * 0.60))
+                        }
                         path.addLine(to: CGPoint(x: w, y: h))
                         path.addLine(to: CGPoint(x: 0, y: h))
                         path.closeSubpath()

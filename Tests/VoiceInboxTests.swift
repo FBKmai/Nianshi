@@ -137,8 +137,11 @@ final class VoiceInboxTests: XCTestCase {
         let memo = try XCTUnwrap(store.enqueueVoice("记得寄快递", reference: now))
         let first = try XCTUnwrap(store.voiceJobs[memo.id]?.task)
         await first.value
-        XCTAssertEqual(store.voiceSnapshot().phase, .failed)
-        XCTAssertTrue(store.voiceSnapshot().title.isEmpty)
+        XCTAssertEqual(store.voiceSnapshot().phase, .review)
+        XCTAssertEqual(store.voiceSnapshot().category, .task)
+        XCTAssertEqual(store.voiceSnapshot().title, "寄快递")
+        XCTAssertTrue(store.visible.isEmpty)
+        XCTAssertTrue(memo.suggestions.first?.needsReview == true)
         XCTAssertNotNil(memo.problem)
         store.retryVoice(memo); store.retryVoice(memo)
         let second = try XCTUnwrap(store.voiceJobs[memo.id]?.task)
