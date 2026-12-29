@@ -42,10 +42,8 @@ struct DirectWidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     @available(iOS 26.0, *)
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
-    #if !NIANSHI_SDK26
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
-    #endif
 
     @MainActor func perform() async throws -> some IntentResult {
         try await performWidgetTap(command: "start", assistant: nil)
@@ -60,10 +58,8 @@ struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     @available(iOS 26.0, *)
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
-    #if !NIANSHI_SDK26
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
-    #endif
 
     @Parameter(title: "录音标记", default: "start") var command: String
     @Parameter(title: "桌面助手", default: .bridget) var assistant: CaptureAssistant
@@ -94,7 +90,7 @@ struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
         WidgetTapReport.save(recorder.tapDescription)
     } catch {
         WidgetTapReport.save("无法打开本地记录")
-        _ = Notebook.writeVoiceSnapshot(CaptureSnapshot(phase: .failed))
+        _ = Notebook.writeVoiceSnapshot(CaptureSnapshot(phase: .failed, failure: .storage))
     }
     #else
     try requireMainApp()
@@ -107,10 +103,8 @@ struct FinishWidgetRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static let openAppWhenRun = false
     @available(iOS 26.0, *)
     static let supportedModes: IntentModes = .background
-    #if !NIANSHI_SDK26
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
-    #endif
 
     @Parameter(title: "本次录音") var sessionID: String
     init() {}

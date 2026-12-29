@@ -44,6 +44,8 @@ final class VoiceRecorder: ObservableObject {
     }
     @Published var isStarting = false
     @Published var errorMessage: String?
+    private(set) var failure: CaptureSnapshot.Failure?
+    private(set) var retryAfterActivityStart = false
     @Published var level: Double = 0
 
     struct Environment {
@@ -103,6 +105,8 @@ final class VoiceRecorder: ObservableObject {
         take = active
         transcript = ""
         errorMessage = nil
+        failure = nil
+        retryAfterActivityStart = false
         level = 0
         isStarting = true
 
@@ -123,6 +127,7 @@ final class VoiceRecorder: ObservableObject {
         let microphoneOK = await environment.requestMicrophone()
         guard canContinueStarting(active) else { return }
         guard microphoneOK else {
+            failure = .input
             complete(active, error: "没有麦克风权限。请在「设置」中允许念时使用麦克风。")
             return
         }
@@ -130,6 +135,7 @@ final class VoiceRecorder: ObservableObject {
         let speech = await environment.requestSpeech()
         guard canContinueStarting(active) else { return }
         guard speech == .authorized else {
+            failure = .speech
             complete(active, error: speech == .restricted
                 ? "这台设备限制了语音识别。"
                 : "没有语音识别权限。请在「设置」中允许念时使用语音识别。")
@@ -151,12 +157,20 @@ final class VoiceRecorder: ObservableObject {
                 active.timer = environment.schedule(.seconds(3)) { [weak self] in
                     guard let self, let active = self.take, active.id == id,
                           active.phase == .capturing, !active.hasFrames else { return }
+                    self.failure = .input
                     self.beginDrain(active, reason: "没有收到麦克风音频，请检查音频输入设备。")
                 }
             }
+        } catch let audio as VoiceAudioError {
+            failure = audio.stage == .engine ? .engine : .session
+            retryAfterActivityStart = audio.retryAfterActivityStart
+            complete(active, error: audio.message)
+        } catch let problem as VoiceStartFailure {
+            failure = problem == .recognizerUnavailable ? .speech : .input
+            complete(active, error: problem.message)
         } catch {
-            complete(active, error: (error as? VoiceStartFailure)?.message
-                ?? "无法开始录音，请检查麦克风是否被占用后重试。")
+            failure = .engine
+            complete(active, error: VoiceAudioError(.engine, error).message)
         }
     }
 
@@ -208,6 +222,7 @@ final class VoiceRecorder: ObservableObject {
                 transcript = merged
             }
             if failed {
+                if failure == nil { failure = .speech }
                 complete(active, error: transcript.isEmpty
                     ? "没能识别到语音，请检查麦克风或网络后重试。"
                     : "语音识别提前结束，已保留识别出的文字。")
@@ -370,8 +385,9 @@ private final class VoiceRun: VoiceCapture {
 
     func start(receive: @escaping VoiceReceiver) throws {
         let audio = AVAudioSession.sharedInstance()
-        try audio.setCategory(.record, mode: .default, options: .allowBluetoothHFP)
-        try audio.setActive(true)
+        try VoiceAudioSession.start(fromWidget: liveActivity, configure: { category, options in
+            try audio.setCategory(category, mode: .default, options: options)
+        }, activate: { try audio.setActive(true) })
         Self.audioOwner = id
 
         let route = InputRoute.current
@@ -403,13 +419,16 @@ private final class VoiceRun: VoiceCapture {
 
         recognizer.queue = .main
         task = recognizer.recognitionTask(with: request, resultHandler: Self.recognitionHandler(receive))
-        let tap = VoiceTap(request: request, format: stream, receive: receive)
+        let finalFormat = node.outputFormat(forBus: 0)
+        guard route == InputRoute.current, finalFormat.isEqual(stream) else { throw VoiceStartFailure.noAudioInput }
+        let tap = VoiceTap(request: request, format: finalFormat, receive: receive)
         self.tap = tap
         // Do not impose a sample rate, mono layout, or stale hardware format on a Bluetooth input node.
-        guard route == InputRoute.current else { throw VoiceStartFailure.noAudioInput }
         node.installTap(onBus: 0, bufferSize: 1024, format: nil, block: tap.callback())
         tappedNode = node
-        try engine.start()
+        engine.prepare()
+        do { try engine.start() }
+        catch { throw VoiceAudioError(.engine, error) }
     }
 
     func stopMicrophone(endAudio: Bool) {

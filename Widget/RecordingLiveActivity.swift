@@ -7,30 +7,36 @@ import WidgetKit
 struct RecordingLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: WidgetRecordingAttributes.self) { context in
-            RecordingLockScreen(attributes: context.attributes)
+            RecordingLockScreen(
+                attributes: context.attributes,
+                isRecording: context.state.isRecording ?? true
+            )
         } dynamicIsland: { context in
-            DynamicIsland {
+            let isRecording = context.state.isRecording ?? true
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    islandMicrophone
+                    islandMicrophone(isRecording: isRecording)
                         .frame(width: 32, height: 32)
-                        .background(RecordingPalette.signal.opacity(0.16), in: Circle())
+                        .background((isRecording ? RecordingPalette.signal : Color.secondary).opacity(0.16), in: Circle())
                         .accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    RecordingElapsedTime(start: context.attributes.startedAt)
-                        .font(.system(.title3, design: .rounded, weight: .semibold))
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 88, alignment: .trailing)
-                        .frame(minHeight: 32)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    if isRecording {
+                        RecordingElapsedTime(start: context.attributes.startedAt)
+                            .font(.system(.title3, design: .rounded, weight: .semibold))
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 88, alignment: .trailing)
+                            .frame(minHeight: 32)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(RecordingPalette.signal)
+                            .fill(isRecording ? RecordingPalette.signal : Color.secondary)
                             .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
-                        Text("录音中")
+                        Text(isRecording ? "录音中" : "准备中")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -41,16 +47,22 @@ struct RecordingLiveActivity: Widget {
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
             } compactLeading: {
-                islandMicrophone
+                islandMicrophone(isRecording: isRecording)
             } compactTrailing: {
-                ViewThatFits(in: .horizontal) {
-                    compactTimer(start: context.attributes.startedAt, width: 40, size: 13)
-                    compactTimer(start: context.attributes.startedAt, width: 26, size: 11)
+                if isRecording {
+                    ViewThatFits(in: .horizontal) {
+                        compactTimer(start: context.attributes.startedAt, width: 40, size: 13)
+                        compactTimer(start: context.attributes.startedAt, width: 26, size: 11)
+                    }
+                } else {
+                    Text("准备")
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
                 }
             } minimal: {
-                islandMicrophone
+                islandMicrophone(isRecording: isRecording)
             }
-            .keylineTint(RecordingPalette.signal)
+            .keylineTint(isRecording ? RecordingPalette.signal : nil)
         }
     }
 
@@ -61,16 +73,17 @@ struct RecordingLiveActivity: Widget {
             .frame(width: width, alignment: .trailing)
     }
 
-    private var islandMicrophone: some View {
-        Image(systemName: "mic.fill")
+    private func islandMicrophone(isRecording: Bool) -> some View {
+        Image(systemName: isRecording ? "mic.fill" : "mic")
             .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(RecordingPalette.signal)
-            .accessibilityLabel("念时，正在录音")
+            .foregroundStyle(isRecording ? RecordingPalette.signal : Color.secondary)
+            .accessibilityLabel(Text(isRecording ? "念时，正在录音" : "念时，正在准备录音"))
     }
 }
 
 private struct RecordingLockScreen: View {
     let attributes: WidgetRecordingAttributes
+    let isRecording: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -83,13 +96,15 @@ private struct RecordingLockScreen: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("录音中")
+                Text(isRecording ? "录音中" : "准备中")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                RecordingElapsedTime(start: attributes.startedAt)
-                    .font(.system(.title, design: .rounded, weight: .semibold))
+                if isRecording {
+                    RecordingElapsedTime(start: attributes.startedAt)
+                        .font(.system(.title, design: .rounded, weight: .semibold))
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 

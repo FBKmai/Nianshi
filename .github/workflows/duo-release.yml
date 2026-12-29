@@ -1,0 +1,75 @@
+name: Duo device and fold checks
+on:
+  push:
+    branches: [build/duo-voice-6]
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate project with native iPhone Duo support
+        run: |
+          set -eo pipefail
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
+          mkdir -p build
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Build unsigned device app
+        run: |
+          set -eo pipefail
+          xcodebuild build -project Nianshi.xcodeproj -scheme Nianshi -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/Derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO | tee build/device.log | grep -E 'warning:|error:|SUCCEEDED|FAILED'
+          mkdir -p build/Payload
+          ditto build/Derived/Build/Products/Release-iphoneos/Nianshi.app build/Payload/Nianshi.app
+          test -f build/Payload/Nianshi.app/PlugIns/NianshiWidget.appex/NianshiWidget
+          cd build && ditto -c -k --keepParent Payload Nianshi-unsigned.ipa
+          python3 ../Tools/check_package.py Nianshi-unsigned.ipa
+          shasum -a 256 Nianshi-unsigned.ipa > SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nianshi-unsigned
+          path: |
+            build/Nianshi-unsigned.ipa
+            build/SHA256.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Run unit tests and fold an iPhone Duo
+        run: |
+          set -eo pipefail
+          if ! xcrun simctl list runtimes | grep -q 'iOS-27-3$'; then
+            xcodebuild -downloadPlatform iOS -buildVersion 27.3 -architectureVariant arm64 2>&1 | tr '\r' '\n' | tail -5
+          fi
+          udid=$(xcrun simctl create "iPhone Duo" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo com.apple.CoreSimulator.SimRuntime.iOS-27-3)
+          xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid" -b
+          xcodebuild build-for-testing -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$udid" -derivedDataPath build/Derived CODE_SIGNING_ALLOWED=NO | tee build/compile.log | grep -E 'warning:|error:|SUCCEEDED|FAILED'
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" build/Derived/Build/Products/Debug-iphonesimulator/Nianshi.app
+          xcrun simctl privacy "$udid" revoke microphone com.fbkmai.nianshi
+          xcrun simctl privacy "$udid" grant calendar-full com.fbkmai.nianshi || true
+          xcodebuild test-without-building -only-testing:NianshiTests -only-testing:NianshiUITests/HingeTests -project Nianshi.xcodeproj -scheme Nianshi -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO -derivedDataPath build/Derived -resultBundlePath build/Tests.xcresult -testLanguage zh-Hans -testRegion CN CODE_SIGNING_ALLOWED=NO | tee build/test.log | grep -E 'warning:|error:|SUCCEEDED|FAILED|failed|Executed [0-9]+|Screen:'
+          grep -q 'Screen: 22-EditOuter' build/test.log
+      - name: Collect Duo evidence
+        if: always()
+        run: |
+          if test -d build/Tests.xcresult; then
+            xcrun xcresulttool get test-results summary --path build/Tests.xcresult > build/summary.json
+            xcrun xcresulttool export attachments --path build/Tests.xcresult --output-path build/Screens
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nianshi-Duo
+          path: |
+            build/Screens
+            build/summary.json
+            build/test.log
+            build/compile.log
+          retention-days: 7

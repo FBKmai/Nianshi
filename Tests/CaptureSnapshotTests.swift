@@ -37,6 +37,45 @@ final class CaptureSnapshotTests: XCTestCase {
         }
     }
 
+    func testFailedSnapshotsRoundTripOnlyAllowlistedReasonsAndNoSummary() throws {
+        let reasons: [CaptureSnapshot.Failure] = [.activity, .session, .input, .engine,
+                                                  .speech, .silence, .storage, .timeout]
+        for reason in reasons {
+            let snapshot = CaptureSnapshot(phase: .failed, category: .idea, title: "private-error",
+                                           count: 3, date: start, failure: reason)
+            XCTAssertEqual(snapshot.failure, reason)
+            let data = try JSONEncoder().encode(snapshot)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(Set(json.keys), ["phase", "title", "count", "date", "failure"])
+            XCTAssertEqual(json["failure"] as? String, reason.rawValue)
+            XCTAssertEqual(json["title"] as? String, "")
+            XCTAssertEqual(json["count"] as? Int, 0)
+            XCTAssertEqual(try JSONDecoder().decode(CaptureSnapshot.self, from: data), snapshot)
+        }
+    }
+
+    func testNonFailurePhasesDiscardFailureReasons() throws {
+        for phase in [CaptureSnapshot.Phase.idle, .setup, .starting, .recording, .processing, .result, .review] {
+            let snapshot = CaptureSnapshot(phase: phase, category: .task, title: "summary",
+                                           count: 2, date: start, failure: .storage)
+            XCTAssertNil(snapshot.failure)
+            let json = #"{"phase":"\#(phase.rawValue)","category":"task","title":"summary","count":2,"date":1234,"failure":"storage"}"#
+            XCTAssertEqual(try JSONDecoder().decode(CaptureSnapshot.self, from: Data(json.utf8)), snapshot)
+        }
+    }
+
+    func testLegacyAndUnrecognizedFailureReasonsDecodeAsGenericFailure() throws {
+        for field in ["", #", "failure": null"#, #", "failure": "private-error"#, #", "failure": {"message":"private-error"}"#] {
+            let json = #"{"phase":"failed","category":"idea","title":"private-draft","count":7,"date":1234\#(field)}"#
+            let snapshot = try JSONDecoder().decode(CaptureSnapshot.self, from: Data(json.utf8))
+            XCTAssertEqual(snapshot, CaptureSnapshot(phase: .failed, date: start))
+            let data = try JSONEncoder().encode(snapshot)
+            let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(Set(encoded.keys), ["phase", "title", "count", "date"])
+            XCTAssertEqual(encoded["title"] as? String, "")
+        }
+    }
+
     func testCredentialHintsRejectTheWholeHeadlineBeforeTruncation() {
         for text in ["整理 sk-example", "Authorization: Bearer\nexample", "API_KEY=example",
                      "密钥：示例", String(repeating: "字", count: 31) + "sk-example"] {
@@ -72,7 +111,7 @@ final class CaptureSnapshotTests: XCTestCase {
         for (phase, seconds) in timeouts {
             let snapshot = CaptureSnapshot(phase: phase, date: start)
             let deadline = start.addingTimeInterval(seconds)
-            let failed = CaptureSnapshot(phase: .failed, date: deadline)
+            let failed = CaptureSnapshot(phase: .failed, date: deadline, failure: .timeout)
             XCTAssertEqual(snapshot.expiresAt, deadline)
             XCTAssertEqual(snapshot.resolved(at: start), snapshot)
             XCTAssertEqual(snapshot.resolved(at: deadline.addingTimeInterval(-1)), snapshot)
@@ -97,6 +136,7 @@ final class CaptureSnapshotTests: XCTestCase {
             XCTAssertEqual(WidgetVoiceIntent(snapshot: take).command, WidgetVoiceRoute.token(start))
         }
         XCTAssertEqual(WidgetVoiceIntent(snapshot: .init(phase: .processing)).command, "busy")
+        XCTAssertEqual(WidgetVoiceIntent(snapshot: .init(phase: .failed, failure: .timeout)).command, "start")
     }
 
     func testUnavailableContainerDoesNotRequireSigningOrFallbackStorage() {
@@ -178,7 +218,7 @@ final class CaptureSnapshotTests: XCTestCase {
     func testStalledRecordingFailsUntilNewWorkReplacesIt() {
         let container = temporaryContainer()
         let recording = CaptureSnapshot(phase: .recording, date: start)
-        let failed = CaptureSnapshot(phase: .failed, date: start.addingTimeInterval(120))
+        let failed = CaptureSnapshot(phase: .failed, date: start.addingTimeInterval(120), failure: .timeout)
         let processing = CaptureSnapshot(phase: .processing, date: failed.date)
         XCTAssertTrue(Store.write(recording, to: container, at: start))
         XCTAssertEqual(Store.read(from: container, at: start), recording)

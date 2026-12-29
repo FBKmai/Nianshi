@@ -452,11 +452,62 @@ final class VoiceTests: XCTestCase {
 
         XCTAssertEqual(snapshots.map(\.phase), [.starting, .failed])
         let starting = try XCTUnwrap(snapshots.first)
-        let failure = CaptureSnapshot(phase: .failed, date: starting.date)
+        let failure = CaptureSnapshot(phase: .failed, date: starting.date, failure: .input)
         XCTAssertEqual(snapshots.last, failure)
         XCTAssertEqual(store.widgetStatus, failure)
         XCTAssertEqual(store.voiceSnapshot(), failure)
         XCTAssertEqual(store.records.map(\.title), ["上次成功"])
+    }
+
+    @MainActor
+    func testWidgetCanStartNewRecordingAfterRepeatedStartupFailures() async throws {
+        let rig = VoiceRig()
+        let store = try Notebook(preview: true)
+        let widget = store.widgetRecorder
+        store.reviewEveryVoice = { false }
+        store.voiceParserOverride = { text, _ in [Proposal(kind: .idea, title: text)] }
+        let old = try XCTUnwrap(store.enqueueVoice("上次成功", reference: .now))
+        let job = try XCTUnwrap(store.voiceJobs[old.id]?.task)
+        await job.value
+        XCTAssertEqual(store.lastSnapshot?.phase, .result)
+        XCTAssertEqual(store.lastSnapshot?.title, "上次成功")
+
+        var snapshots: [CaptureSnapshot] = []
+        store.snapshotSink = { snapshots.append($0); return true }
+        defer { widget.cancel() }
+        rig.startError = VoiceStartFailure.noAudioInput
+        for attempt in 1...3 {
+            let previousCount = snapshots.count
+            await widget.start(rig.recorder)
+
+            let published = snapshots.dropFirst(previousCount)
+            let started = try XCTUnwrap(published.first)
+            let failure = CaptureSnapshot(phase: .failed, date: started.date, failure: .input)
+            XCTAssertEqual(Array(published), [CaptureSnapshot(phase: .starting, date: started.date), failure])
+            XCTAssertEqual(store.voiceSnapshot(), failure)
+            XCTAssertEqual(store.records.map(\.title), ["上次成功"])
+            XCTAssertTrue(store.voiceMemos.isEmpty)
+            XCTAssertEqual(rig.inputs.count, attempt)
+            XCTAssertEqual(rig.inputs.last?.closeCalls, [true])
+            XCTAssertTrue(rig.clock.pendingDelays.isEmpty)
+        }
+
+        rig.startError = nil
+        let previousCount = snapshots.count
+        await widget.start(rig.recorder)
+
+        let published = snapshots.dropFirst(previousCount)
+        let started = try XCTUnwrap(published.first)
+        let recording = CaptureSnapshot(phase: .recording, date: started.date)
+        XCTAssertEqual(Array(published), [CaptureSnapshot(phase: .starting, date: started.date), recording])
+        XCTAssertEqual(store.voiceSnapshot(), recording)
+        XCTAssertEqual(widget.phase, .listening)
+        XCTAssertTrue(rig.recorder.isRecording)
+        XCTAssertNil(rig.recorder.errorMessage)
+        XCTAssertEqual(rig.inputs.count, 4)
+        let input = try XCTUnwrap(rig.inputs.last)
+        input.words("新录音", at: 1)
+        XCTAssertEqual(rig.recorder.transcript, "新录音")
     }
 
     @MainActor

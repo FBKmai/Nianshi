@@ -13,7 +13,8 @@ struct WidgetAccessSection: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var status = Status()
     @State private var isRequesting = false
-    @State private var installed = "查询中…"
+    @State private var installation = Installation.querying
+    @State private var installationQueryID = UUID()
     @State private var appearance = CaptureSnapshotStore.appearance()
     @State private var styleFailed = false
     @AppStorage(WidgetTapReport.key) private var lastTap = "尚未收到"
@@ -30,14 +31,14 @@ struct WidgetAccessSection: View {
             LabeledContent("语音识别", value: status.speechLabel)
             LabeledContent("实时活动", value: status.liveActivities ? "已开启" : "未开启")
             LabeledContent("App Group（本端）", value: status.appGroup ? "可用" : "不可用")
-            LabeledContent("系统已添加", value: installed)
-            LabeledContent("最近桌面点击", value: lastTap)
+            diagnosticRow("系统已添加", value: installation.label)
+            diagnosticRow("最近桌面点击", value: lastTap)
             if status.appGroup {
                 LabeledContent("本端共享卡片", value: status.snapshotReadable ? "已读到数据" : "未读到数据")
-                LabeledContent("直录卡片回执", value: Status.report(status.direct))
-                LabeledContent("速记卡片回执", value: Status.report(status.configurable))
+                diagnosticRow("直录卡片回执", value: receiptReport(status.direct, count: installation.directCount))
+                diagnosticRow("速记卡片回执", value: receiptReport(status.configurable, count: installation.configurableCount))
                 if let date = status.extensionTap?.date {
-                    LabeledContent("上次误投到扩展", value: date.formatted(date: .abbreviated, time: .standard))
+                    diagnosticRow("上次误投到扩展", value: date.formatted(date: .abbreviated, time: .standard))
                 }
                 Button("重新同步桌面卡片") {
                     refresh(forceReload: true)
@@ -61,8 +62,9 @@ struct WidgetAccessSection: View {
                 Text("首次使用前，请允许麦克风和语音识别，并确认实时活动已开启。申请权限不会开始录音。")
                 if !status.appGroup {
                     Text("当前签名不支持桌面回显。请给念时和小组件签入相同的 App Group。仍可点卡片录音和结束，结果保存在念时。")
-                } else if status.direct == nil && status.configurable == nil {
-                    Text("灰色卡片一直不变？移除旧卡，重新添加「念时直录」，返回桌面后再检查回执。回执只表示组件运行，不代表已开麦。")
+                } else if (installation.directCount ?? 0) > 0 && status.direct == nil
+                            || (installation.configurableCount ?? 0) > 0 && status.configurable == nil {
+                    Text("已添加的卡片一直没有回执？可移除后重新添加对应卡片，返回桌面后再检查。回执只表示组件运行，不代表已开麦。")
                 }
             }
         }
@@ -96,21 +98,52 @@ struct WidgetAccessSection: View {
         }
     }
 
+    private func diagnosticRow(_ title: LocalizedStringKey, value: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).fixedSize()
+                Spacer(minLength: 12)
+                Text(value).foregroundStyle(.secondary).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                Text(value).foregroundStyle(.secondary)
+            }
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func receiptReport(_ receipt: CaptureSnapshotStore.Receipt?, count: Int?) -> String {
+        if count == 0 { return "未添加" }
+        if count == nil {
+            guard let receipt else { return "添加状态未知" }
+            return "添加状态未知 · 上次回执：" + Status.report(receipt)
+        }
+        return Status.report(receipt)
+    }
+
     private func refresh(forceReload: Bool = false) {
         if isInteractiveRun { store.refreshWidgetAccess(forceReload: forceReload) }
         status = Status()
         guard isInteractiveRun else { return }
+        let queryID = UUID()
+        installationQueryID = queryID
+        installation = .querying
         WidgetCenter.shared.getCurrentConfigurations { result in
-            let message: String
+            let installation: Installation
             switch result {
-            case .failure: message = "查询失败"
+            case .failure: installation = .failed
             case .success(let cards):
                 let direct = cards.filter { $0.kind == CaptureSnapshotStore.directKind }.count
-                let custom = cards.filter { $0.kind == CaptureSnapshotStore.widgetKind }.count
-                message = "直录 \(direct) · 速记 \(custom)"
+                let configurable = cards.filter { $0.kind == CaptureSnapshotStore.widgetKind }.count
+                installation = .known(direct: direct, configurable: configurable)
             }
             Task { @MainActor in
-                installed = message
+                guard installationQueryID == queryID else { return }
+                self.installation = installation
                 status = Status()
             }
         }
@@ -134,6 +167,29 @@ struct WidgetAccessSection: View {
                     SFSpeechRecognizer.requestAuthorization { @Sendable _ in continuation.resume() }
                 }
             }
+        }
+    }
+
+    private enum Installation {
+        case querying, failed
+        case known(direct: Int, configurable: Int)
+
+        var label: String {
+            switch self {
+            case .querying: "查询中…"
+            case .failed: "查询失败"
+            case let .known(direct, configurable): "直录 \(direct) · 速记 \(configurable)"
+            }
+        }
+
+        var directCount: Int? {
+            if case let .known(direct, _) = self { return direct }
+            return nil
+        }
+
+        var configurableCount: Int? {
+            if case let .known(_, configurable) = self { return configurable }
+            return nil
         }
     }
 

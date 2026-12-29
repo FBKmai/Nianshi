@@ -11,31 +11,42 @@ nonisolated struct CaptureSnapshot: Codable, Equatable, Sendable {
         case idea, task, reminder
     }
 
+    enum Failure: String, Codable, Sendable {
+        case activity, session, input, engine, speech, silence, storage, timeout
+    }
+
     let phase: Phase
     let category: Category?
     let title: String
     let count: Int
     let date: Date
+    let failure: Failure?
 
-    init(phase: Phase, category: Category? = nil, title: String = "", count: Int = 0, date: Date = .now) {
+    init(phase: Phase, category: Category? = nil, title: String = "", count: Int = 0,
+         date: Date = .now, failure: Failure? = nil) {
         let hasSummary = phase == .result || phase == .review
         self.phase = phase
         self.category = hasSummary ? category : nil
         self.title = hasSummary ? Self.headline(title) : ""
         self.count = hasSummary ? min(99, max(0, count)) : 0
         self.date = date
+        self.failure = phase == .failed ? failure : nil
     }
 
-    private enum CodingKeys: String, CodingKey { case phase, category, title, count, date }
+    private enum CodingKeys: String, CodingKey { case phase, category, title, count, date, failure }
 
     // Reapply the same privacy and size limits to files written by an older build.
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(phase: try values.decode(Phase.self, forKey: .phase),
+        let phase = try values.decode(Phase.self, forKey: .phase)
+        // Unknown or malformed reasons fall back to a generic failure, never raw text.
+        let failure = phase == .failed ? (try? values.decodeIfPresent(Failure.self, forKey: .failure)) : nil
+        self.init(phase: phase,
                   category: try values.decodeIfPresent(Category.self, forKey: .category),
                   title: try values.decode(String.self, forKey: .title),
                   count: try values.decode(Int.self, forKey: .count),
-                  date: try values.decode(Date.self, forKey: .date))
+                  date: try values.decode(Date.self, forKey: .date),
+                  failure: failure)
     }
 
     private static func headline(_ title: String) -> String {
@@ -64,7 +75,7 @@ nonisolated struct CaptureSnapshot: Codable, Equatable, Sendable {
         guard phase != .idle else { return .empty }
         guard let expiresAt else { return self }
         guard date <= now else { return .empty } // Invalid start time after a clock change.
-        return now < expiresAt ? self : Self(phase: .failed, date: expiresAt)
+        return now < expiresAt ? self : Self(phase: .failed, date: expiresAt, failure: .timeout)
     }
 }
 

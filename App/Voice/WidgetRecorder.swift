@@ -5,8 +5,8 @@ import Speech
 import SwiftData
 import UIKit
 
-/// Only the time and the outcome of the last desktop tap live in the private
-/// app container. Neither transcripts nor system errors are diagnostic data.
+/// Keep only the last outcome, including a sanitized operation and numeric code,
+/// in the private app container. No transcript, audio, route ID or NSError payload.
 enum WidgetTapReport {
     static let key = "lastWidgetTap"
 
@@ -50,6 +50,7 @@ struct WidgetPauseTimer {
     @Published private(set) var phase = Phase.idle
     @Published private(set) var input = VoiceRecorder()
     private var activity: Recording?
+    private static var endingActivities = Set<String>()
     private var started = Date.distantPast
     private var checkpoint: VoiceMemo?
     private var watch: Task<Void, Never>?
@@ -60,8 +61,14 @@ struct WidgetPauseTimer {
     static func endAbandonedActivities() {
         // Called only when constructing the process-wide Notebook, before a
         // new take can exist. Do not leave a stale Stop control after a crash.
-        for old in Recording.activities {
-            Task { await old.end(nil, dismissalPolicy: .immediate) }
+        for old in Recording.activities { retire(old) }
+    }
+
+    private static func retire(_ old: Recording) {
+        guard endingActivities.insert(old.id).inserted else { return }
+        Task { @MainActor in
+            await old.end(nil, dismissalPolicy: .immediate)
+            endingActivities.remove(old.id)
         }
     }
 
@@ -109,25 +116,60 @@ struct WidgetPauseTimer {
         guard !occupied else { return }
         phase = .starting
         started = Date()
+        input = recorder
         store.widgetStatus = CaptureSnapshot(phase: .starting, date: started)
         store.publishVoiceSnapshot()
         if let widgetAssistant {
+            // A second tap can arrive before ActivityKit has dismissed the failed take.
+            // Don't race that dismissal or wait indefinitely inside perform().
+            for _ in 0..<20 where !Self.endingActivities.isEmpty {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard input === recorder, phase == .starting, !Task.isCancelled else { break }
+            }
+            guard input === recorder, phase == .starting else { return }
+            guard !Task.isCancelled, Self.endingActivities.isEmpty else {
+                failStart("上一条实时活动还在结束，请稍后再点。", reason: .activity)
+                return
+            }
             let attributes = WidgetRecordingAttributes(sessionID: token, startedAt: started, assistant: widgetAssistant)
             do {
                 activity = try Recording.request(attributes: attributes,
-                    content: ActivityContent(state: .init(), staleDate: started.addingTimeInterval(65)), pushType: nil)
+                    content: ActivityContent(state: .init(isRecording: false), staleDate: started.addingTimeInterval(65)), pushType: nil)
             } catch {
-                failStart("无法启动实时活动，请检查系统设置后再试。")
+                failStart("无法启动实时活动（代码 \((error as NSError).code)），请检查系统设置。", reason: .activity)
+                return
+            }
+            await Task.yield()
+            guard input === recorder, phase == .starting else { return }
+            guard activity?.activityState == .active else {
+                failStart("实时活动未激活，请再点一次。", reason: .activity)
                 return
             }
         }
-        input = recorder
         recorder.finishOnBackground = true
         await recorder.start()
         guard input === recorder, phase == .starting else { return }
+        // A single bounded retry within this same user action, only when iOS
+        // rejected activation before opening the mic. Never resume an interrupted take.
+        if widgetAssistant != nil, recorder.retryAfterActivityStart, !recorder.isRecording {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard input === recorder, phase == .starting else { return }
+            if !Task.isCancelled, activity?.activityState == .active, Self.hasWidgetAccess {
+                await recorder.start()
+                guard input === recorder, phase == .starting else { return }
+            }
+        }
         guard recorder.isRecording else {
-            failStart(recorder.errorMessage ?? "没有听清，请再试一次。")
+            failStart(recorder.errorMessage ?? "录音启动已中止，请再试一次。", reason: recorder.failure)
             return
+        }
+        if let activity {
+            guard activity.activityState == .active else {
+                recorder.cancel()
+                failStart("实时活动已结束，录音已停止。", reason: .activity)
+                return
+            }
+            Task { await activity.update(ActivityContent(state: .init(isRecording: true), staleDate: .now.addingTimeInterval(65))) }
         }
         store.widgetStatus = CaptureSnapshot(phase: .recording, date: started)
         phase = .listening
@@ -160,10 +202,10 @@ struct WidgetPauseTimer {
         }
     }
 
-    private func failStart(_ message: String) {
+    private func failStart(_ message: String, reason: CaptureSnapshot.Failure?) {
         endActivity()
         phase = .failure(message)
-        store.widgetStatus = CaptureSnapshot(phase: .failed, date: started)
+        store.widgetStatus = CaptureSnapshot(phase: .failed, date: started, failure: reason)
         store.publishVoiceSnapshot()
     }
 
@@ -202,14 +244,16 @@ struct WidgetPauseTimer {
         let savedPartial = checkpoint
         checkpoint = nil
         let result = text.isEmpty ? (savedPartial?.text ?? "") : text
-        if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let empty = result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if empty {
             phase = .failure(problem ?? "没有听清，请再试一次。")
         } else if store.enqueueVoice(result, reference: started, problem: problem, checkpoint: savedPartial) != nil {
             phase = .submitted
         } else {
             phase = .failure("本机保存失败，请先复制转写文字。")
         }
-        store.widgetStatus = phase == .submitted ? nil : CaptureSnapshot(phase: .failed, date: started)
+        let reason: CaptureSnapshot.Failure = empty ? (input.failure ?? (problem == nil ? .silence : .speech)) : .storage
+        store.widgetStatus = phase == .submitted ? nil : CaptureSnapshot(phase: .failed, date: started, failure: reason)
         store.publishVoiceSnapshot()
     }
 
@@ -232,6 +276,6 @@ struct WidgetPauseTimer {
     private func endActivity() {
         guard let activity else { return }
         self.activity = nil
-        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        Self.retire(activity)
     }
 }

@@ -1,6 +1,32 @@
 from zipfile import ZipFile
-from pathlib import Path
-import sys, plistlib, json
+import sys, plistlib, json, re, struct
+
+MIN_SDK = (27, 3, 0)  # Duo layout and the matching hinge-test SDK
+
+
+def arm64_ios_sdk(code, path):
+    assert len(code) >= 32, (path, 'truncated Mach-O header')
+    magic, cpu, _, _, ncmds, sizeofcmds = struct.unpack_from('<6I', code)
+    # Device builds are thin little-endian Mach-O 64 (CPU_TYPE_ARM64).
+    assert (magic, cpu) == (0xfeedfacf, 0x0100000c), (path, 'expected arm64 Mach-O')
+    offset, end = 32, 32 + sizeofcmds
+    assert end <= len(code), (path, 'truncated Mach-O load commands')
+    sdk = None
+    for _ in range(ncmds):
+        assert offset + 8 <= end, (path, 'truncated Mach-O load command')
+        cmd, size = struct.unpack_from('<2I', code, offset)
+        assert 8 <= size <= end - offset and size % 8 == 0, (path, 'invalid Mach-O load command size')
+        if cmd == 0x32:  # LC_BUILD_VERSION
+            assert sdk is None and size >= 24, (path, 'invalid LC_BUILD_VERSION')
+            platform, _, sdk, ntools = struct.unpack_from('<4I', code, offset + 8)
+            assert platform == 2 and size == 24 + 8 * ntools, (path, 'expected device iOS LC_BUILD_VERSION')
+        offset += size
+    assert offset == end and sdk is not None, (path, 'missing or invalid LC_BUILD_VERSION')
+    return sdk >> 16, (sdk >> 8) & 0xff, sdk & 0xff
+
+
+if not __debug__:
+    sys.exit('Package checks require assertions; run Python without optimization.')
 ipa = ZipFile(sys.argv[1]); assert ipa.testzip() is None
 main = 'Payload/Nianshi.app/'
 groups = set()
@@ -11,6 +37,12 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
     versions.add(info['CFBundleVersion'])
     code = ipa.read(path+info['CFBundleExecutable'])
     assert len(code)>100000 and b'ScenarioTransport' not in code
+    sdk_name = info.get('DTSDKName', '')
+    sdk_match = re.fullmatch(r'iphoneos([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?', sdk_name)
+    assert sdk_match and tuple(map(int, sdk_match.groups('0'))) >= MIN_SDK, (path, 'DTSDKName', sdk_name, f'expected iOS SDK >= {MIN_SDK}')
+    sdk = arm64_ios_sdk(code, path)
+    sdk_version = '.'.join(map(str, sdk))
+    assert sdk >= MIN_SDK and sdk == tuple(map(int, sdk_match.groups('0'))), (path, 'LC_BUILD_VERSION SDK', sdk_version, f'expected iOS SDK >= {MIN_SDK}')
     group = info['NianshiAppGroupID']
     assert group.startswith('group.') and '$' not in group
     groups.add(group)
@@ -28,8 +60,7 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
         protocols = intent['systemProtocols']
         assert 'com.apple.link.systemProtocol.AudioRecording' in protocols, (path, action)
         assert 'com.apple.link.systemProtocol.SessionStarting' in protocols, (path, action, 'missing LiveActivityIntent')
-        if 'allowedTargets' in intent:
-            assert intent['allowedTargets'] == [{'type': 1}], (path, action, 'expected main app')
+        assert intent.get('allowedTargets') == [{'type': 1}], (path, action, 'expected allowedTargets to be .main only')
         assert 'com.apple.link.systemProtocol.ForegroundContinuable' not in protocols, (path, action)
     if path == main:
         assert 'CFBundleIcons' in info
@@ -44,7 +75,7 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
         assert enums['CaptureAssistant'] == {'Bridget', 'Alf', 'Wanzhou'}
         assert enums['CaptureStyle'] == {'street', 'paper'}
         assert path+'Assets.car' in ipa.namelist()
-    print(info['CFBundleIdentifier'],info['DTSDKName'],len(code))
+    print(info['CFBundleIdentifier'], sdk_name, f'arm64 iOS SDK {sdk_version}', len(code))
 assert len(groups) == 1, 'App and widget group identifiers disagree'
 assert len(versions) == 1, 'App and widget build numbers disagree'
 assert not any(i.endswith(('Scenario.json','.p12','.mobileprovision','.swift')) for i in ipa.namelist())

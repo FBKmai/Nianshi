@@ -123,6 +123,7 @@ private struct QuickCaptureWidgetView: View {
     private var actionLabel: String {
         if recording { return "结束录音" }
         if state.phase == .setup { return "重新尝试录音" }
+        if state.phase == .failed { return "重试语音速记" }
         return busy ? headline : "开始语音速记"
     }
 
@@ -281,6 +282,20 @@ private struct QuickCaptureWidgetView: View {
         case nil: "doc.text.fill"
         }
     }
+    private var failureCopy: (headline: String, hint: String) {
+        switch state.failure {
+        case .activity: ("实时活动启动失败", "检查实时活动设置后重试")
+        case .session: ("音频会话启动失败", "轻点重试 · 详情见设置")
+        case .input: ("麦克风不可用", "检查麦克风或蓝牙后重试")
+        case .engine: ("录音启动失败", "轻点重新录音")
+        case .speech: ("语音识别失败", "稍后轻点重试")
+        case .silence: ("没听到声音", "靠近麦克风再录一次")
+        case .storage: ("保存失败", "检查可用空间后重试")
+        case .timeout: ("语音速记超时", "轻点重新录音")
+        case nil: ("录音未完成", "轻点重新录音")
+        }
+    }
+
     private var headline: String {
         switch state.phase {
         case .idle: return "轻点说话"
@@ -288,7 +303,7 @@ private struct QuickCaptureWidgetView: View {
         case .starting: return "正在准备"
         case .recording: return "正在录音"
         case .processing: return "正在整理"
-        case .failed: return "未完成"
+        case .failed: return failureCopy.headline
         case .result, .review:
             let kind: String
             switch hidden ? nil : state.category {
@@ -313,7 +328,7 @@ private struct QuickCaptureWidgetView: View {
         case .starting: return "正在连接麦克风"
         case .recording: return medium ? "再点或停顿 4 秒" : "再点结束"
         case .processing: return "识别与分类中…"
-        case .failed: return "轻点重新录音"
+        case .failed: return failureCopy.hint
         case .result, .review:
             if hidden { return "内容已隐藏" }
             if !state.title.isEmpty { return state.title }
@@ -341,6 +356,6 @@ private struct QuickCaptureWidgetView: View {
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .recording))
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .processing))
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .review, category: .reminder, title: "明早九点带伞"), assistant: .alf)
-    QuickCaptureEntry(date: .now, snapshot: .init(phase: .failed))
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .failed, failure: .timeout))
 }
 #endif

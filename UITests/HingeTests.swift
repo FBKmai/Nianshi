@@ -12,27 +12,37 @@ final class HingeTests: XCTestCase {
         app.launchArguments = ["-UITest", "-sample", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         defer { device.orientation = .portrait; hinge.angle = 0 }
-        func capture(_ name: String) {
+        let window = app.windows.firstMatch
+        let listRow = app.buttons["openRow"].firstMatch
+        let edit = app.buttons["detailEdit"].firstMatch
+        func showsSideBySidePanes() -> Bool {
+            guard listRow.isHittable, edit.isHittable else { return false }
+            return listRow.frame.maxX <= edit.frame.minX
+        }
+        func capture(_ name: String, until ready: (CGRect) -> Bool = { _ in true }) {
             Thread.sleep(forTimeInterval: 2)
-            let screen = app.windows.firstMatch
             for _ in 0..<12 {
-                let w = screen.frame.width
-                if name.hasPrefix("22-") ? (w > 300 && w < 540) : w > 630 { break }
+                let frame = window.frame
+                let w = frame.width
+                let expectedWidth = name.hasPrefix("22-") ? (w > 300 && w < 540) : w > 630
+                if expectedWidth && ready(frame) { break }
                 Thread.sleep(forTimeInterval: 0.4)
             }
-            let frame = screen.frame
+            let frame = window.frame
             print("Screen: \(name) hinge=\(hinge.angle) bounds=\(frame)")
-            let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
         }
         XCTAssertTrue(app.buttons["tab-ideas"].waitForExistence(timeout: 12))
         app.buttons["tab-ideas"].tap()
         hinge.angle = .pi
-        capture("19-InnerLandscape")
-        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, 630)
+        capture("19-InnerLandscape") { $0.width > $0.height && showsSideBySidePanes() }
+        let innerFrame = window.frame
+        XCTAssertGreaterThan(innerFrame.width, 630)
+        XCTAssertGreaterThan(innerFrame.width, innerFrame.height, "First unfold should show the inner display in landscape")
+        XCTAssertTrue(showsSideBySidePanes(), "The list row and detail edit button should be visible side by side")
         device.orientation = .landscapeLeft
         capture("20-InnerPortrait")
-        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, 630)
-        let edit = app.buttons["detailEdit"].firstMatch
+        XCTAssertGreaterThan(window.frame.width, 630)
         XCTAssertTrue(edit.waitForExistence(timeout: 4))
         do {
             edit.tap()
@@ -42,7 +52,7 @@ final class HingeTests: XCTestCase {
             device.orientation = .portrait; hinge.angle = 0
             capture("22-EditOuter")
             XCTAssertTrue(title.waitForExistence(timeout: 6)); XCTAssertTrue((title.value as? String)?.contains("Verify") == true)
-            XCTAssertLessThan(app.windows.firstMatch.frame.width, 540)
+            XCTAssertLessThan(window.frame.width, 540)
         }
     }
 }
