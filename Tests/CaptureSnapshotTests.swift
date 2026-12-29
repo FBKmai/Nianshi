@@ -65,9 +65,12 @@ final class CaptureSnapshotTests: XCTestCase {
     }
 
     func testLegacyAndUnrecognizedFailureReasonsDecodeAsGenericFailure() throws {
-        for field in ["", #", "failure": null"#, #", "failure": "private-error"#, #", "failure": {"message":"private-error"}"#] {
-            let json = #"{"phase":"failed","category":"idea","title":"private-draft","count":7,"date":1234\#(field)}"#
-            let snapshot = try JSONDecoder().decode(CaptureSnapshot.self, from: Data(json.utf8))
+        let invalidReasons: [Any?] = [nil, NSNull(), "private-error", ["message": "private-error"]]
+        for field in invalidReasons {
+            var json: [String: Any] = ["phase": "failed", "category": "idea", "title": "private-draft", "count": 7, "date": 1234]
+            json["failure"] = field
+            let payload = try JSONSerialization.data(withJSONObject: json)
+            let snapshot = try JSONDecoder().decode(CaptureSnapshot.self, from: payload)
             XCTAssertEqual(snapshot, CaptureSnapshot(phase: .failed, date: start))
             let data = try JSONEncoder().encode(snapshot)
             let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
