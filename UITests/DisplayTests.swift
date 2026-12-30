@@ -177,6 +177,77 @@ final class DisplayTests: XCTestCase {
         XCTAssertTrue(ideas.waitForExistence(timeout: 5)); ideas.tap()
         XCTAssertTrue(app.buttons["openRow"].firstMatch.waitForExistence(timeout: 5))
     }
+    @MainActor func testBatchTrashIdeasUsesOnlyCurrentSearchResults() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("-batchIdeas", "-narrow")
+        app.buttons["tab-ideas"].tap()
+        let start = app.buttons["batchSelectIdeas"]
+        let all = app.buttons["batchSelectAllIdeas"]
+        let cancel = app.buttons["batchCancelIdeas"]
+        let trash = app.buttons["batchTrashIdeas"]
+        let count = app.staticTexts["batchIdeaCount"]
+        let ideaRows = app.buttons.matching(identifier: "batchIdeaRow")
+        XCTAssertTrue(start.waitForExistence(timeout: 5)); start.tap()
+        XCTAssertFalse(trash.isEnabled)
+        all.tap(); XCTAssertEqual(count.label, "已选 3 条")
+
+        app.buttons["search"].tap()
+        let field = app.textFields["searchQuery"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText("Sketch\n")
+        XCTAssertEqual(count.label, "已选 2 条")
+        XCTAssertEqual(ideaRows.count, 2)
+        XCTAssertTrue(app.descendants(matching: .any)["batchExcludedRow"].firstMatch.exists)
+        all.tap(); XCTAssertEqual(count.label, "已选 0 条")
+        ideaRows.firstMatch.tap(); XCTAssertEqual(count.label, "已选 1 条")
+        cancel.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap(); XCTAssertEqual(count.label, "已选 0 条")
+        all.tap(); trash.tap()
+        let title = app.staticTexts["将 2 条灵感移到回收站？"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let cancelDialog = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "取消", "batchCancelIdeas")).firstMatch
+        if cancelDialog.exists {
+            cancelDialog.tap()
+            XCTAssertEqual(count.label, "已选 2 条")
+            trash.tap()
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+        }
+        let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "移到回收站", "batchTrashIdeas")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
+        XCTAssertTrue(app.buttons["tab-ideas"].waitForExistence(timeout: 5))
+        XCTAssertFalse(start.exists)
+        let normalRows = app.buttons.matching(identifier: "openRow")
+        XCTAssertEqual(normalRows.count, 1)
+        XCTAssertTrue(normalRows.firstMatch.label.contains("Sketch task"))
+        app.buttons["search"].tap()
+        XCTAssertEqual(normalRows.count, 1)
+        XCTAssertTrue(normalRows.firstMatch.label.contains("Outdoor idea"))
+        app.buttons["completed"].tap()
+        XCTAssertEqual(normalRows.count, 2)
+    }
+
+    @MainActor func testBatchIdeasKeepsSelectionSeparateFromWideDetail() throws {
+        let device = XCUIDevice.shared
+        let app = launch("-batchIdeas")
+        defer {
+            device.orientation = .portrait
+            if #available(iOS 27.3, *) { device.hinge?.angle = 0 }
+        }
+        device.orientation = .landscapeLeft
+        if #available(iOS 27.3, *) { device.hinge?.angle = .pi }
+        app.buttons["tab-ideas"].tap()
+        let detail = app.buttons["detailEdit"].firstMatch
+        guard detail.waitForExistence(timeout: 5) else { throw XCTSkip("A wide app window is required") }
+        app.buttons["batchSelectIdeas"].tap()
+        let row = app.buttons["batchIdeaRow"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()
+        XCTAssertEqual(app.staticTexts["batchIdeaCount"].label, "已选 1 条")
+        XCTAssertFalse(detail.exists)
+        XCTAssertTrue(app.staticTexts["在左侧选择灵感"].exists)
+        app.buttons["batchCancelIdeas"].tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+    }
+
     func testNarrowDark() {
         let app = launch("-sample", "-narrow", "-night")
         shot("07-Narrow-dark", app)

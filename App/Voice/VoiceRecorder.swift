@@ -442,7 +442,11 @@ private final class VoiceRun: VoiceCapture {
         }
         tap = nil
         // Signal EOF only after in-flight appends finished, before deactivating the session.
-        if endAudio { request.endAudio() }
+        if endAudio {
+            request.endAudio()
+            // Flush accepted buffers now; do not cancel or discard the last words.
+            if task?.state == .running { task?.finish() }
+        }
         if Self.audioOwner == id {
             Self.audioOwner = nil
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

@@ -140,10 +140,13 @@ struct Preferences: View {
 }
 
 struct Trash: View {
+    private enum PurgeTarget { case record(Record), voice(UUID) }
     @EnvironmentObject var store: Notebook
-    @State private var purging: Record?
+    @State private var purging: PurgeTarget?
+    @State private var voiceFailure: String?
     var body: some View {
         let deleted = store.records.filter { $0.deletedAt != nil }
+        let deletedVoice = store.trashedVoiceMemos.sorted { ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast) }
         List {
             ForEach(deleted) { item in
                 VStack(alignment: .leading, spacing: 8) {
@@ -151,14 +154,47 @@ struct Trash: View {
                     if item.pendingSync { Text("请先在设置里处理日历关联").font(.footnote).foregroundStyle(.secondary) }
                     HStack {
                         Button("恢复") { store.restore(item) }; Spacer()
-                        Button("永久删除", role: .destructive) { purging = item }.disabled(item.pendingSync)
+                        Button("永久删除", role: .destructive) { purging = .record(item) }.disabled(item.pendingSync)
                     }.buttonStyle(.borderless)
                 }
             }
-        }.navigationTitle("回收站").overlay { if deleted.isEmpty { ContentUnavailableView("回收站为空", systemImage: "trash") } }
-            .confirmationDialog("永久删除后无法恢复", isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }), titleVisibility: .visible) {
-                Button("永久删除", role: .destructive) { if let purging { store.purge(purging) } }
+            if !deletedVoice.isEmpty {
+                Section("桌面语音") {
+                    ForEach(deletedVoice) { memo in
+                        let id = memo.id
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(memo.text).lineLimit(2)
+                            Text(memo.reference.formatted(date: .abbreviated, time: .shortened))
+                                .font(.footnote).foregroundStyle(.secondary)
+                            HStack {
+                                Button("恢复") { if !store.restoreVoice(id) { showVoiceFailure() } }
+                                Spacer()
+                                Button("永久删除", role: .destructive) { purging = .voice(id) }
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                }
             }
+        }.navigationTitle("回收站").overlay {
+            if deleted.isEmpty && deletedVoice.isEmpty { ContentUnavailableView("回收站为空", systemImage: "trash") }
+        }
+        .confirmationDialog("永久删除后无法恢复", isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }),
+                            titleVisibility: .visible, presenting: purging) { target in
+            Button("永久删除", role: .destructive) {
+                switch target {
+                case .record(let item): store.purge(item)
+                case .voice(let id): if !store.purgeVoice(id) { showVoiceFailure() }
+                }
+            }
+        }
+        .alert("回收站", isPresented: Binding(get: { voiceFailure != nil }, set: { if !$0 { voiceFailure = nil } })) {
+            Button("好") {}
+        } message: { Text(voiceFailure ?? "") }
+    }
+
+    private func showVoiceFailure() {
+        voiceFailure = store.error ?? "无法处理这笔语音，请重试。"
+        store.error = nil
     }
 }
 

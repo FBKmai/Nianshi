@@ -152,13 +152,26 @@ final class CaptureSnapshotTests: XCTestCase {
         XCTAssertNil(Store.receipt(.direct, in: nil))
     }
 
+    func testCardCatalogAndRecordingFrames() {
+        let cards = CaptureAssistant.allCases.map(\.card)
+        XCTAssertEqual(Set(cards.map(\.id)).count, 24)
+        XCTAssertEqual(cards.filter { $0.theme == .city }.count, 6)
+        XCTAssertEqual(Set(cards.filter(\.hasRecordingFrame).map(\.id)), ["08", "14", "17", "14B"])
+        for medium in [false, true] {
+            let names = cards.flatMap { card in
+                [false, true].map { card.imageName(medium: medium, recording: $0) }
+            }
+            XCTAssertEqual(Set(names).count, 28)
+        }
+    }
+
     func testDirectCardHasIndependentStyleWithoutOverwritingVoiceResult() throws {
         let container = temporaryContainer()
         let snapshot = CaptureSnapshot(phase: .result, category: .idea, title: "桌面标题", date: start)
         XCTAssertTrue(Store.write(snapshot, to: container, at: start))
         XCTAssertFalse(DirectWidgetVoiceIntent.openAppWhenRun)
         XCTAssertEqual(Store.appearance(in: container), CaptureAppearance())
-        for assistant in [CaptureAssistant.alf, .wanzhou, .bridget] {
+        for assistant in CaptureAssistant.allCases {
             for style in [CaptureStyle.paper, .street] {
                 let value = CaptureAppearance(assistant: assistant, style: style)
                 XCTAssertTrue(Store.saveAppearance(value, in: container))

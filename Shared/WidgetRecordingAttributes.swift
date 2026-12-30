@@ -8,7 +8,8 @@ nonisolated struct WidgetRecordingAttributes: ActivityAttributes {
     let assistant: CaptureAssistant?
 
     struct ContentState: Codable, Hashable {
-        // A missing flag from an older activity still means recording.
+        // Retain the legacy payload for compatibility. Current activities use
+        // one neutral timer from request to mic release, without a status update.
         let isRecording: Bool?
 
         init(isRecording: Bool? = nil) {

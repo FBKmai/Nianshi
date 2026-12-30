@@ -83,6 +83,9 @@ struct Home: View {
     @State private var page: Page = .today
     @State private var panel: Panel?
     @State private var selection: UUID?
+    @State private var ideaSelection: Set<UUID>?
+    @State private var trashRequest: Set<UUID>?
+    @FocusState private var searchFocused: Bool
     @State private var query = ""
     @State private var search = false
     @State private var showCompleted = false
@@ -120,6 +123,7 @@ struct Home: View {
                 return order == .oldest ? a.created < b.created : a.created > b.created
             }.map { $0.0 }
     }
+    private var showsClosed: Bool { showCompleted || (search && !query.isEmpty) }
     private var current: Record? { store.visible.first { $0.id == selection } }
     var body: some View {
         GeometryReader { proxy in
@@ -128,11 +132,14 @@ struct Home: View {
             let selected = current.flatMap { item in contents.contains(where: { $0.id == item.id }) ? item : nil }
             let focus = selected ?? contents.first(where: { !$0.isDone }) ?? contents.first
             HStack(spacing: 0) {
-                mainPane(wide: wide, active: wide ? focus?.id : nil, contents: contents)
+                mainPane(wide: wide, active: wide && ideaSelection == nil ? focus?.id : nil, contents: contents)
                     .frame(width: wide ? min(430, proxy.size.width * 0.47) : proxy.size.width)
                 if wide {
                     Divider()
-                    if let focused = focus {
+                    if ideaSelection != nil {
+                        ContentUnavailableView("在左侧选择灵感", systemImage: "checkmark.circle")
+                            .frame(maxWidth: .infinity)
+                    } else if let focused = focus {
                         RecordDetail(record: focused, presentation: { lockDetailLayout = $0 ? true : nil }) { selection = nil }.id(focused.id)
                             .frame(maxWidth: .infinity)
                     } else {
@@ -140,7 +147,7 @@ struct Home: View {
                     }
                 }
             }.background(Ink.paper.ignoresSafeArea())
-                .sheet(isPresented: Binding(get: { !wide && current != nil && panel == nil }, set: { if !$0 && !wide { selection = nil } })) {
+                .sheet(isPresented: Binding(get: { !wide && ideaSelection == nil && current != nil && panel == nil }, set: { if !$0 && !wide { selection = nil } })) {
                     if let current {
                         NavigationStack {
                             RecordDetail(record: current, presentation: { lockDetailLayout = $0 ? false : nil }) { selection = nil }.navigationBarTitleDisplayMode(.inline)
@@ -161,7 +168,9 @@ struct Home: View {
             }
         }
         .onChange(of: date) { _, _ in selection = nil }
-        .onChange(of: page) { _, _ in selection = nil; search = false; query = ""; showCompleted = false }
+        .onChange(of: page) { _, _ in
+            selection = nil; endIdeaSelection(); search = false; query = ""; showCompleted = false
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clock = Date() }
         .onReceive(NotificationCenter.default.publisher(for: QuickCaptureInbox.didReceive)) { _ in drain() }
         .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending(); store.refreshWidgetAccess() } }
@@ -183,13 +192,20 @@ struct Home: View {
     }
     private func drain() { if let url = QuickCaptureInbox.shared.takePendingURL() ?? pendingRoute { accept(url) } }
     private func mainPane(wide: Bool, active: UUID?, contents: [Record]) -> some View {
-        VStack(spacing: 4) {
+        let includeDone = showsClosed
+        let scope: Set<UUID> = page == .ideas ? Set(contents.lazy.filter {
+            $0.kind == .idea && (includeDone || !$0.isDone)
+        }.map(\.id)) : []
+        let picked = ideaSelection?.intersection(scope)
+        return VStack(spacing: 4) {
             ScrollViewReader { scroll in
                 List {
                     Group {
                         header.id("top")
                         if search {
-                            TextField("搜索标题、内容和标签", text: $query).submitLabel(.search).surface(14)
+                            TextField("搜索标题、内容和标签", text: $query).submitLabel(.search)
+                                .focused($searchFocused).onSubmit { searchFocused = false }.surface(14)
+                                .accessibilityIdentifier("searchQuery")
                         } else if page == .today && !wide {
                             let upcoming = hero
                             Button { if let upcoming { selection = upcoming.id } else { panel = .quick } } label: { Hero(record: upcoming) }
@@ -197,7 +213,9 @@ struct Home: View {
                         } else if page == .calendar {
                             MonthGrid(date: $date, entries: store.visible)
                         }
-                        WidgetMemoList()
+                        // A single visible batch scope: the voice inbox is independent
+                        // of the idea list, including when searching all record types.
+                        if picked == nil { WidgetMemoList().id(page) }
                         if !store.draft.text.isEmpty {
                             Button { panel = .quick } label: { Label("继续上次的速记", systemImage: "doc.text").font(.subheadline.bold()).surface(13) }
                                 .accessibilityIdentifier("draft")
@@ -205,7 +223,7 @@ struct Home: View {
                         if !store.pending.isEmpty {
                             Button { panel = .settings } label: { Label("日历有 \(store.pending.count) 条待处理", systemImage: "calendar.badge.exclamationmark").font(.subheadline).foregroundStyle(.orange) }
                         }
-                        rows(contents, active: active)
+                        rows(contents, active: active, canSelect: !scope.isEmpty, picked: picked)
                     }
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -226,8 +244,13 @@ struct Home: View {
                         do { try await Task.sleep(for: .seconds(10)); store.clearUndo() } catch {}
                     }
                 }
-                dock
+                if let picked { batchBar(picked: picked, scope: scope) } else { dock }
             }
+        }.onChange(of: scope) { _, scope in
+            if let ideaSelection, !ideaSelection.isSubset(of: scope) {
+                self.ideaSelection = ideaSelection.intersection(scope)
+            }
+            if let trashRequest, !trashRequest.isSubset(of: scope) { self.trashRequest = nil }
         }
     }
     private var header: some View {
@@ -248,34 +271,101 @@ struct Home: View {
                 .accessibilityLabel("设置").accessibilityIdentifier("settings")
         }.buttonStyle(.plain)
     }
-    @ViewBuilder private func rows(_ all: [Record], active: UUID?) -> some View {
+    @ViewBuilder private func rows(_ all: [Record], active: UUID?, canSelect: Bool, picked: Set<UUID>?) -> some View {
         let open = all.filter { !$0.isDone }
         let closed = all.filter(\.isDone).sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
         HStack {
             Text((search ? "搜索结果" : (page == .ideas ? "我的灵感" : (page == .calendar ? "当日事项" : "待完成"))) + "  \(open.count)").font(.headline)
             Spacer()
+            if picked == nil && canSelect {
+                Button("多选") {
+                    searchFocused = false
+                    selection = nil
+                    ideaSelection = []
+                }.buttonStyle(.borderless).frame(minHeight: 44).accessibilityIdentifier("batchSelectIdeas")
+            }
             Menu {
                 Picker("排序", selection: $order) { ForEach(Order.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
             } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 44, height: 44) }.accessibilityLabel("排序")
         }
-        if open.isEmpty {
+        if open.isEmpty && (page != .ideas || !showsClosed || closed.isEmpty) {
             VStack(spacing: 10) {
                 Image(systemName: search ? "magnifyingglass" : page.icon).font(.title).foregroundStyle(Ink.blue)
                 Text(search ? "没有匹配的记录" : (page == .ideas ? "留住第一个灵感" : "暂时没有待办")).font(.headline)
                 if !search { Button(page == .ideas ? "新建灵感" : "新建待办", systemImage: "plus") { panel = .new }.accessibilityIdentifier("emptyNew") }
             }.frame(maxWidth: .infinity).padding(.vertical, 14).surface()
         }
-        ForEach(open) { item in row(item, active: active) }
+        ForEach(open) { item in row(item, active: active, picked: picked) }
         if !closed.isEmpty {
             Button { showCompleted.toggle() } label: {
                 HStack { Text("已完成  \(closed.count)"); Spacer(); Image(systemName: showCompleted ? "chevron.up" : "chevron.down") }
                     .font(.headline).foregroundStyle(.secondary).frame(minHeight: 44).contentShape(Rectangle())
             }.accessibilityIdentifier("completed")
-            if showCompleted || (search && !query.isEmpty) { ForEach(closed) { item in row(item, active: active) } }
+            if showsClosed { ForEach(closed) { item in row(item, active: active, picked: picked) } }
         }
     }
-    private func row(_ item: Record, active: UUID?) -> some View {
-        RecordRow(item: item, active: active == item.id) { selection = item.id }
+    private func row(_ item: Record, active: UUID?, picked: Set<UUID>?) -> some View {
+        let batch: RecordRow.Batch? = picked.map { ids in
+            item.kind == .idea ? .selectable(ids.contains(item.id)) : .unavailable
+        }
+        return RecordRow(item: item, active: active == item.id, batch: batch) {
+            guard var ids = picked else { selection = item.id; return }
+            guard item.kind == .idea else { return }
+            searchFocused = false
+            if !ids.insert(item.id).inserted { ids.remove(item.id) }
+            ideaSelection = ids
+        }
+    }
+    private func endIdeaSelection() {
+        trashRequest = nil
+        ideaSelection = nil
+        searchFocused = false
+    }
+    private func batchBar(picked: Set<UUID>, scope: Set<UUID>) -> some View {
+        let allPicked = picked == scope && !scope.isEmpty
+        let stacked = type >= .xxxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("已选 \(picked.count) 条").font(.headline).accessibilityIdentifier("batchIdeaCount")
+                Spacer()
+                Button(action: endIdeaSelection) {
+                    Text("取消").frame(minHeight: 44).contentShape(Rectangle())
+                }.accessibilityIdentifier("batchCancelIdeas")
+            }
+            layout {
+                selectAllButton(allPicked, scope: scope)
+                batchTrashButton(picked).frame(maxWidth: .infinity, alignment: stacked ? .leading : .trailing)
+            }
+        }.surface(12).padding(.horizontal, 12).padding(.bottom, 5)
+    }
+    private func selectAllButton(_ allPicked: Bool, scope: Set<UUID>) -> some View {
+        Button {
+            searchFocused = false
+            ideaSelection = allPicked ? [] : scope
+        } label: {
+            Text(allPicked ? "取消全选" : "全选").frame(minHeight: 44).contentShape(Rectangle())
+        }.fixedSize(horizontal: type < .xxxLarge, vertical: true)
+            .disabled(scope.isEmpty).accessibilityHint("仅选择当前列表中的灵感")
+            .accessibilityIdentifier("batchSelectAllIdeas")
+    }
+    private func batchTrashButton(_ picked: Set<UUID>) -> some View {
+        Button(role: .destructive) {
+            searchFocused = false
+            trashRequest = picked
+        } label: {
+            Label("移到回收站", systemImage: "trash").foregroundStyle(picked.isEmpty ? Color.secondary : .red)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }.fixedSize(horizontal: type < .xxxLarge, vertical: true).disabled(picked.isEmpty)
+            .accessibilityIdentifier("batchTrashIdeas")
+            .confirmationDialog("将 \(trashRequest?.count ?? 0) 条灵感移到回收站？",
+                                isPresented: Binding(get: { trashRequest != nil }, set: { if !$0 { trashRequest = nil } }),
+                                titleVisibility: .visible, presenting: trashRequest) { ids in
+                Button("移到回收站", role: .destructive) {
+                    if store.trashIdeas(ids) { endIdeaSelection() }
+                }.accessibilityIdentifier("batchConfirmTrashIdeas")
+                Button("取消", role: .cancel) {}
+            } message: { _ in Text("之后可在回收站恢复。") }
     }
     private var dock: some View {
         HStack(spacing: 0) {

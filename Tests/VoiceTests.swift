@@ -371,6 +371,28 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(store.lastSnapshot, CaptureSnapshot(phase: .recording, date: starting.date))
     }
 
+    @MainActor
+    func testSessionStopDuringPreparationPreventsLateMicrophoneActivation() async throws {
+        let rig = VoiceRig()
+        let gate = VoicePermissionGate()
+        rig.microphone = { await gate.wait() }
+        let store = try widgetStoreWithoutParsing()
+        let widget = store.widgetRecorder
+        let start = Task { await widget.start(rig.recorder) }
+        defer { gate.reply(false); widget.cancel() }
+        await waitFor([gate.waiting])
+        let starting = try XCTUnwrap(store.widgetStatus)
+        let stop = FinishWidgetRecordingIntent(sessionID: WidgetVoiceRoute.token(starting.date))
+        widget.finishIfCurrent(stop.sessionID)
+        XCTAssertEqual(widget.phase, .idle)
+        XCTAssertNil(store.widgetStatus)
+        gate.reply(true)
+        await start.value
+        XCTAssertTrue(rig.inputs.isEmpty)
+        XCTAssertFalse(rig.recorder.isRecording)
+        XCTAssertTrue(store.voiceMemos.isEmpty)
+    }
+
     func testWidgetStopsAfterFourQuietSecondsOrAfterTheLastWordsEvenWithSteadyNoise() {
         var timer = WidgetPauseTimer(automatic: true)
         XCTAssertFalse(timer.shouldFinish(elapsed: .milliseconds(3999), transcript: "", level: 0))
@@ -538,16 +560,28 @@ final class VoiceTests: XCTestCase {
         XCTAssertTrue(rig.recorder.isRecording)
         XCTAssertEqual(input.endAudioCalls, 0)
 
-        let ended = XCTestExpectation(description: "widget sent EOF")
-        input.onEndAudio = { ended.fulfill() }
-        let token = WidgetVoiceIntent(snapshot: recording).command
+        // The processing snapshot may do file I/O. Even before that, the mic
+        // must already be off, with the recognizer waiting for the last words.
+        store.snapshotSink = { snapshot in
+            if snapshot.phase == .processing {
+                XCTAssertEqual(input.endAudioCalls, 1)
+                XCTAssertFalse(rig.recorder.isRecording)
+                XCTAssertTrue(input.closeCalls.isEmpty)
+            }
+            snapshots.append(snapshot)
+            return true
+        }
+        let token = FinishWidgetRecordingIntent(sessionID: WidgetVoiceRoute.token(recording.date)).sessionID
+        XCTAssertEqual(token, WidgetVoiceIntent(snapshot: recording).command)
         XCTAssertEqual(token, WidgetVoiceRoute.token(recording.date))
         widget.finishIfCurrent(token)
         XCTAssertEqual(widget.phase, .finishing)
         XCTAssertEqual(store.widgetStatus?.phase, .processing)
+        // No clock advance or actor yield: manual stop is synchronous.
+        XCTAssertEqual(input.endAudioCalls, 1)
+        XCTAssertTrue(requests.isEmpty)
         widget.finishIfCurrent(token)
         widget.finish()
-        await waitFor([ended])
         XCTAssertFalse(rig.recorder.isRecording)
         input.words("明天交报告。", at: 2, final: true)
         input.words("重复的最终结果", at: 3, final: true)

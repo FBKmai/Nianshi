@@ -20,15 +20,24 @@ private struct MemoReview: Identifiable {
 struct WidgetMemoList: View {
     @EnvironmentObject private var store: Notebook
     @State private var selection: MemoReview?
+    @State private var batch: Set<UUID>?
+    @State private var trashRequest: Set<UUID>?
 
     var body: some View {
         let processing = store.processingVoiceIDs
+        let eligible = Set(store.voiceMemos.map(\.id)).subtracting(processing)
+        let picked = batch?.intersection(eligible)
+        if !store.voiceMemos.isEmpty { batchHeader(eligible: eligible, picked: picked) }
         ForEach(store.voiceMemos) { memo in
             let item = MemoReview(memo)
             let busy = processing.contains(item.id)
+            let checked = picked?.contains(item.id) == true
             Button {
                 guard selection == nil, !store.processingVoiceIDs.contains(item.id) else { return }
-                selection = item
+                if var ids = picked {
+                    if !ids.insert(item.id).inserted { ids.remove(item.id) }
+                    batch = ids
+                } else { selection = item }
             } label: {
                 HStack(spacing: 10) {
                     if busy {
@@ -42,13 +51,53 @@ struct WidgetMemoList: View {
                         Text(item.text).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    if !busy { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary) }
+                    if !busy {
+                        if picked != nil {
+                            Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(checked ? Ink.blue : Color.secondary).accessibilityHidden(true)
+                        } else { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary) }
+                    }
                 }.surface(12).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(busy)
+            }.buttonStyle(.plain).disabled(busy).accessibilityAddTraits(checked ? .isSelected : [])
         }
         .sheet(item: $selection) { item in
             WidgetMemoSheet(item: item, edits: store.voiceEdits(item.suggestions))
         }
+        .onChange(of: eligible) { _, ids in
+            if ids.isEmpty { batch = nil }
+            else if let batch, !batch.isSubset(of: ids) { self.batch = batch.intersection(ids) }
+            if let trashRequest, !trashRequest.isSubset(of: ids) { self.trashRequest = nil }
+        }
+    }
+
+    private func batchHeader(eligible: Set<UUID>, picked: Set<UUID>?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                if let picked { Text("桌面语音 · 已选 \(picked.count) 笔").font(.headline) }
+                else { Text("桌面语音").font(.headline) }
+                Spacer(minLength: 6)
+                if picked != nil { Button("取消") { batch = nil } }
+                else { Button("多选语音") { batch = [] }.disabled(eligible.isEmpty) }
+            }
+            if let picked {
+                let allPicked = !eligible.isEmpty && picked == eligible
+                HStack {
+                    Button(allPicked ? "取消全选" : "全选") { batch = allPicked ? [] : eligible }
+                        .disabled(eligible.isEmpty)
+                    Spacer(minLength: 6)
+                    Button("移到回收站", systemImage: "trash", role: .destructive) { trashRequest = picked }
+                        .disabled(picked.isEmpty)
+                        .confirmationDialog("将 \(trashRequest?.count ?? 0) 笔语音移到回收站？",
+                                            isPresented: Binding(get: { trashRequest != nil }, set: { if !$0 { trashRequest = nil } }),
+                                            titleVisibility: .visible, presenting: trashRequest) { ids in
+                            Button("移到回收站", role: .destructive) {
+                                if store.trashVoice(ids) { batch = nil }
+                            }
+                            Button("取消", role: .cancel) {}
+                        } message: { _ in Text("之后可在回收站恢复。正在整理的语音不会移入回收站。") }
+                }
+            }
+        }.buttonStyle(.borderless)
     }
 
     private func status(_ item: MemoReview, busy: Bool) -> String {

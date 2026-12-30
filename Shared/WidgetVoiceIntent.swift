@@ -3,18 +3,117 @@ import Foundation
 
 // Appearance belongs to each widget, but the device has only one microphone.
 nonisolated enum CaptureAssistant: String, AppEnum, Codable {
-    case bridget = "Bridget", alf = "Alf", wanzhou = "Wanzhou"
+    // Keep the three existing raw identifiers for installed widgets and saved preferences.
+    case wanzhou = "Wanzhou"
+    case alf = "Alf"
+    case card03 = "03"
+    case card04 = "04"
+    case card05 = "05"
+    case bridget = "Bridget"
+    case card07 = "07"
+    case card08 = "08"
+    case card09 = "09"
+    case card10 = "10"
+    case card11 = "11"
+    case card12 = "12"
+    case card13 = "13"
+    case card14 = "14"
+    case card15 = "15"
+    case card16 = "16"
+    case card17 = "17"
+    case card18 = "18"
+    case card01B = "01B"
+    case card03B = "03B"
+    case card14B = "14B"
+    case card02B = "02B"
+    case card06B = "06B"
+    case card13B = "13B"
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "桌面助手"
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .bridget: "Bridget", .alf: "阿芙", .wanzhou: "挽昼"
+        .wanzhou: "01 · 紫电夜行",
+        .alf: "02 · 阿芙 · 玫瑰来信",
+        .card03: "03 · 闪电笑场",
+        .card04: "04 · 兔耳信使",
+        .card05: "05 · 星光飞扑",
+        .bridget: "06 · Bridget · 蓝调",
+        .card07: "07 · Bridget · 黑金",
+        .card08: "08 · 镜头拉近",
+        .card09: "09 · 午夜礼帽",
+        .card10: "10 · 樱色猫耳",
+        .card11: "11 · 虎斑巡逻",
+        .card12: "12 · 灰猫电台",
+        .card13: "13 · Bridget · 红幕",
+        .card14: "14 · 红角出击",
+        .card15: "15 · 深海双枪",
+        .card16: "16 · 午休信号",
+        .card17: "17 · 袖口暗号",
+        .card18: "18 · 薯条来电",
+        .card01B: "01B · 深夜录像带",
+        .card03B: "03B · 六分街午后",
+        .card14B: "14B · 日落街机厅",
+        .card02B: "02B · 霞光车站",
+        .card06B: "06B · 晴空放送",
+        .card13B: "13B · 赤色末班车",
     ]
+
+    var card: AssistantCard {
+        switch self {
+        case .wanzhou: AssistantCard("01", "紫电夜行", .street, 0xb29aff, 0x141226, "NIGHT FM")
+        case .alf: AssistantCard("02", "阿芙 · 玫瑰来信", .gilt, 0xffdfa4, 0x421f36, "ALF")
+        case .card03: AssistantCard("03", "闪电笑场", .street, 0xd4ff2a, 0x151718, "ZONE 03")
+        case .card04: AssistantCard("04", "兔耳信使", .street, 0x68f0d2, 0x0c1e23, "VOICE MEMO")
+        case .card05: AssistantCard("05", "星光飞扑", .paper, 0xff5377, 0x18111e, "VOICE MEMO")
+        case .bridget: AssistantCard("06", "Bridget · 蓝调", .paper, 0x3ca7fe, 0x10162b, "BRIDGET")
+        case .card07: AssistantCard("07", "Bridget · 黑金", .paper, 0xffd952, 0x17161a, "BRIDGET")
+        case .card08: AssistantCard("08", "镜头拉近", .street, 0xddf980, 0x161d1c, "ZOOM IN")
+        case .card09: AssistantCard("09", "午夜礼帽", .gilt, 0xf9db99, 0x0b1935, "NOCTURNE")
+        case .card10: AssistantCard("10", "樱色猫耳", .gilt, 0xffe2bb, 0x52223f, "CHERRY")
+        case .card11: AssistantCard("11", "虎斑巡逻", .street, 0xffcd34, 0x201815, "VOICE MEMO")
+        case .card12: AssistantCard("12", "灰猫电台", .pop, 0xffe073, 0x302128, "MEOW FM")
+        case .card13: AssistantCard("13", "Bridget · 红幕", .paper, 0xf8243c, 0x121115, "BRIDGET")
+        case .card14: AssistantCard("14", "红角出击", .street, 0xff6439, 0x18171c, "BURST")
+        case .card15: AssistantCard("15", "深海双枪", .paper, 0x519aff, 0x10162f, "SPLASH")
+        case .card16: AssistantCard("16", "午休信号", .pop, 0xa9eed5, 0x27372f, "Z z z")
+        case .card17: AssistantCard("17", "袖口暗号", .pop, 0xffb991, 0x351d2b, "HELLO!")
+        case .card18: AssistantCard("18", "薯条来电", .pop, 0xffdb4d, 0x460f19, "FRIES")
+        case .card01B: AssistantCard("01B", "深夜录像带", .city, 0x91edff, 0x111420, "NIANSHI")
+        case .card03B: AssistantCard("03B", "六分街午后", .city, 0xffea2d, 0x111420, "NIANSHI")
+        case .card14B: AssistantCard("14B", "日落街机厅", .city, 0xf1fc42, 0x111420, "NIANSHI")
+        case .card02B: AssistantCard("02B", "霞光车站", .city, 0xfff1bc, 0x111420, "NIANSHI")
+        case .card06B: AssistantCard("06B", "晴空放送", .city, 0xffdf44, 0x111420, "NIANSHI")
+        case .card13B: AssistantCard("13B", "赤色末班车", .city, 0xff533d, 0x111420, "NIANSHI")
+        }
+    }
+}
+
+nonisolated struct AssistantCard {
+    enum Theme { case street, paper, gilt, pop, city }
+    let id: String
+    let name: String
+    let theme: Theme
+    let accent: UInt32
+    let ink: UInt32
+    let signature: String
+
+    init(_ id: String, _ name: String, _ theme: Theme, _ accent: UInt32, _ ink: UInt32, _ signature: String) {
+        self.id = id; self.name = name; self.theme = theme
+        self.accent = accent; self.ink = ink; self.signature = signature
+    }
+
+    var hasRecordingFrame: Bool { ["08", "14", "17", "14B"].contains(id) }
+    var thumbnail: String { "NSCard-\(id)-thumb" }
+    func imageName(medium: Bool, recording: Bool) -> String {
+        let size = medium ? "m" : "s"
+        let suffix = recording && hasRecordingFrame ? "-rec" : ""
+        return "NSCard-\(id)-\(size)\(suffix)"
+    }
 }
 
 nonisolated enum CaptureStyle: String, AppEnum, Codable {
     case street, paper
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "卡片风格"
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .street: "荧光街头", .paper: "红黑剪纸"
+        .street: "原画配色", .paper: "高对比文字"
     ]
 }
 
@@ -81,13 +180,13 @@ struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
 
 @MainActor private func performWidgetTap(command: String, assistant: CaptureAssistant?) async throws {
     #if NIANSHI_APP
-    // Record delivery before database startup, Live Activity creation or audio setup.
+    // A late busy tap is a no-op. Don't overwrite the last actual stop report.
+    guard command != "busy" else { return }
     WidgetTapReport.save("已收到，正在准备")
     do {
         let recorder = try Notebook.current().widgetRecorder
-        let selected = assistant ?? CaptureSnapshotStore.appearance().assistant
-        await recorder.handleWidgetTap(command: command, assistant: selected)
-        WidgetTapReport.save(recorder.tapDescription)
+        await recorder.handleWidgetTap(command: command, assistant: assistant)
+        if recorder.phase != .finishing { WidgetTapReport.save(recorder.tapDescription) }
     } catch {
         WidgetTapReport.save("无法打开本地记录")
         _ = Notebook.writeVoiceSnapshot(CaptureSnapshot(phase: .failed, failure: .storage))

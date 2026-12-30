@@ -86,7 +86,7 @@ struct WidgetPauseTimer {
         switch phase {
         case .starting: return "准备录音"
         case .listening: return "已开始录音"
-        case .finishing, .submitted: return "正在整理"
+        case .finishing, .submitted: return "录音已停止，正在整理"
         case .failure(let message): return message
         case .idle: return "已收到点击"
         }
@@ -95,7 +95,7 @@ struct WidgetPauseTimer {
     /// The same idle button can arrive twice before WidgetKit redraws, or
     /// indefinitely when a re-signed widget has no shared container. Treat it
     /// as a toggle. An explicit stop, however, may only stop its own session.
-    func handleWidgetTap(command: String, assistant: CaptureAssistant) async {
+    func handleWidgetTap(command: String, assistant: CaptureAssistant?) async {
         guard command != "busy", phase != .starting, phase != .finishing else { return }
         if command != "start" {
             finishIfCurrent(command)
@@ -107,7 +107,9 @@ struct WidgetPauseTimer {
         }
         guard store.voiceSnapshot().resolved(at: .now).phase != .processing else { return }
         guard Self.hasWidgetAccess else { store.refreshWidgetAccess(); return }
-        await start(VoiceRecorder(liveActivity: true), widgetAssistant: assistant)
+        // Read the shared appearance only when actually starting a direct take.
+        let selected = assistant ?? CaptureSnapshotStore.appearance().assistant
+        await start(VoiceRecorder(liveActivity: true), widgetAssistant: selected)
     }
 
     func startInApp() async { await start(VoiceRecorder()) }
@@ -133,8 +135,10 @@ struct WidgetPauseTimer {
             }
             let attributes = WidgetRecordingAttributes(sessionID: token, startedAt: started, assistant: widgetAssistant)
             do {
+                // One neutral session timer, no second Island presentation for a
+                // preparing → recording update. The card shows actual mic state.
                 activity = try Recording.request(attributes: attributes,
-                    content: ActivityContent(state: .init(isRecording: false), staleDate: started.addingTimeInterval(65)), pushType: nil)
+                    content: ActivityContent(state: .init(), staleDate: started.addingTimeInterval(65)), pushType: nil)
             } catch {
                 failStart("无法启动实时活动（代码 \((error as NSError).code)），请检查系统设置。", reason: .activity)
                 return
@@ -163,20 +167,14 @@ struct WidgetPauseTimer {
             failStart(recorder.errorMessage ?? "录音启动已中止，请再试一次。", reason: recorder.failure)
             return
         }
-        if let activity {
-            guard activity.activityState == .active else {
-                recorder.cancel()
-                failStart("实时活动已结束，录音已停止。", reason: .activity)
-                return
-            }
-            Task { await activity.update(ActivityContent(state: .init(isRecording: true), staleDate: .now.addingTimeInterval(65))) }
+        if let activity, activity.activityState != .active {
+            recorder.cancel()
+            failStart("实时活动已结束，录音已停止。", reason: .activity)
+            return
         }
         store.widgetStatus = CaptureSnapshot(phase: .recording, date: started)
         phase = .listening
-        recorder.didStop = { [weak self] in
-            self?.endActivity()
-            self?.finish()
-        }
+        recorder.didStop = { [weak self] in self?.finish(reason: .system) }
         store.publishVoiceSnapshot()
         let autoStop = widgetAssistant != nil || (UserDefaults.standard.object(forKey: "endOnPause") as? Bool ?? true)
         watch = Task { @MainActor [weak self] in
@@ -188,7 +186,7 @@ struct WidgetPauseTimer {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
                 guard let self, self.input === recorder, self.phase == .listening else { return }
                 if let activity = self.activity, activity.activityState != .active {
-                    self.finish(); return
+                    self.finish(reason: .system); return
                 }
                 let words = recorder.transcript
                 if !words.isEmpty && (self.checkpoint == nil || lastSaved.duration(to: clock.now) >= .seconds(2)) {
@@ -196,7 +194,7 @@ struct WidgetPauseTimer {
                     lastSaved = clock.now
                 }
                 if timer.shouldFinish(elapsed: start.duration(to: clock.now), transcript: words, level: recorder.level) {
-                    self.finish(); return
+                    self.finish(reason: .automatic); return
                 }
             }
         }
@@ -212,13 +210,25 @@ struct WidgetPauseTimer {
     func finishIfCurrent(_ command: String) {
         guard command == token else { return }
         // The activity is visible before audio authorization has returned.
-        if phase == .starting { cancel() } else { finish() }
+        if phase == .starting {
+            cancel()
+            WidgetTapReport.save("已取消准备录音")
+        } else {
+            finish()
+        }
     }
 
-    func finish() {
+    private enum StopReason: String {
+        case manual = "手动停止", automatic = "自动停止", system = "系统结束"
+    }
+
+    func finish() { finish(reason: .manual) }
+
+    private func finish(reason: StopReason) {
         guard phase == .listening else { return }
         phase = .finishing
         watch?.cancel(); watch = nil
+        input.didStop = nil
         // Ask before shutting down audio. The final recognizer callback can
         // arrive several seconds after the user has gone back to the desktop.
         tail.begin("念时 · 完成转写") { [weak self] in
@@ -227,9 +237,15 @@ struct WidgetPauseTimer {
             self.input.cancel()
             self.submit(partial, problem: "转写被中断，请核对已识别的文字。")
         }
+        // Stop synchronously before any group I/O, timeline reload, or final
+        // transcription. The activity is only needed while the mic is live.
+        input.stopInput()
+        if activity != nil {
+            endActivity()
+            WidgetTapReport.save(reason.rawValue + "，麦克风已关闭")
+        }
         store.widgetStatus = CaptureSnapshot(phase: .processing)
         store.publishVoiceSnapshot()
-        input.stopInput()
         Task { @MainActor [input] in
             let final = await input.finish()
             guard self.input === input, phase == .finishing else { return }
@@ -239,8 +255,6 @@ struct WidgetPauseTimer {
 
     private func submit(_ text: String, problem: String?) {
         defer { tail.end() }
-        input.didStop = nil
-        endActivity()
         let savedPartial = checkpoint
         checkpoint = nil
         let result = text.isEmpty ? (savedPartial?.text ?? "") : text

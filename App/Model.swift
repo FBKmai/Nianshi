@@ -156,6 +156,8 @@ enum CivilDay {
     var text: String
     var problem: String?
     var suggestionData: Data?
+    // Optional for lightweight migration: existing voice memos stay in the inbox.
+    var deletedAt: Date?
 
     init(text: String, reference: Date) {
         id = UUID(); self.text = text; self.reference = reference

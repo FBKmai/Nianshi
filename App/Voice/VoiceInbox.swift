@@ -156,6 +156,38 @@ extension Notebook {
         return true
     }
 
+    @discardableResult func trashVoice(_ ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty else { return false }
+        let memos = voiceMemos.filter { ids.contains($0.id) && voiceJobs[$0.id] == nil }
+        guard !memos.isEmpty else { return false }
+        let now = Date()
+        for memo in memos { memo.deletedAt = now }
+        guard persist() else { return false }
+        let moved = Set(memos.map(\.id))
+        voiceMemos.removeAll { moved.contains($0.id) }
+        trashedVoiceMemos.append(contentsOf: memos)
+        publishVoiceSnapshot()
+        return true
+    }
+
+    @discardableResult func restoreVoice(_ id: UUID) -> Bool {
+        guard let memo = trashedVoiceMemos.first(where: { $0.id == id }) else { return false }
+        memo.deletedAt = nil
+        guard persist() else { return false }
+        trashedVoiceMemos.removeAll { $0.id == id }
+        voiceMemos = (voiceMemos + [memo]).sorted { $0.reference > $1.reference }
+        publishVoiceSnapshot()
+        return true
+    }
+
+    @discardableResult func purgeVoice(_ id: UUID) -> Bool {
+        guard let memo = trashedVoiceMemos.first(where: { $0.id == id }) else { return false }
+        container.mainContext.delete(memo)
+        guard persist() else { return false }
+        trashedVoiceMemos.removeAll { $0 === memo }
+        return true
+    }
+
     // Choose by *recording* time, not by the order in which network calls
     // complete. Recompute after an edit, conversion, undo or deletion, too.
     func voiceSnapshot() -> CaptureSnapshot {

@@ -74,14 +74,19 @@ struct WidgetAccessSection: View {
 
         if status.appGroup {
             Section {
-                Picker("桌面助手", selection: $appearance.assistant) {
-                    Text("Bridget").tag(CaptureAssistant.bridget)
-                    Text("阿芙").tag(CaptureAssistant.alf)
-                    Text("挽昼").tag(CaptureAssistant.wanzhou)
+                NavigationLink {
+                    AssistantGallery(selection: $appearance.assistant)
+                } label: {
+                    HStack {
+                        Text("桌面助手")
+                        Spacer()
+                        Text(appearance.assistant.card.id + " · " + appearance.assistant.card.name)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Picker("卡片风格", selection: $appearance.style) {
-                    Text("荧光街头").tag(CaptureStyle.street)
-                    Text("红黑剪纸").tag(CaptureStyle.paper)
+                    Text("原画配色").tag(CaptureStyle.street)
+                    Text("高对比文字").tag(CaptureStyle.paper)
                 }
                 if styleFailed { Text("未能保存直录外观，请检查共享权限。").foregroundStyle(.red) }
             } header: {
@@ -228,6 +233,53 @@ struct WidgetAccessSection: View {
             case .restricted: "受系统限制"
             case .authorized: "已允许"
             @unknown default: "未知"
+            }
+        }
+    }
+}
+
+private struct AssistantGallery: View {
+    @Binding var selection: CaptureAssistant
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                group("人物海报", city: false)
+                group("街景特别版", city: true)
+            }.padding()
+        }
+        .navigationTitle("桌面助手")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func group(_ title: String, city: Bool) -> some View {
+        let choices = CaptureAssistant.allCases.filter { ($0.card.theme == .city) == city }
+        return VStack(alignment: .leading) {
+            Text(title).font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 340), spacing: 12)], spacing: 16) {
+                ForEach(choices, id: \.self) { assistant in
+                    let card = assistant.card
+                    Button {
+                        selection = assistant
+                        dismiss()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let image = UIImage(named: card.thumbnail) {
+                                Image(uiImage: image).resizable().scaledToFit().accessibilityHidden(true)
+                            }
+                            HStack(spacing: 4) {
+                                Image(systemName: selection == assistant ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selection == assistant ? Color.accentColor : Color.secondary)
+                                Text(card.id + " · " + card.name).font(.caption.weight(.semibold))
+                                    .lineLimit(2).minimumScaleFactor(0.85)
+                                if card.hasRecordingFrame {
+                                    Image(systemName: "waveform").font(.caption).accessibilityLabel("录音时切换表情")
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(selection == assistant ? .isSelected : [])
+                }
             }
         }
     }

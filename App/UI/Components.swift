@@ -86,68 +86,100 @@ struct Hero: View {
 }
 
 struct RecordRow: View {
+    enum Batch { case selectable(Bool), unavailable }
+
     let item: Record
     var active: Bool = false
+    var batch: Batch? = nil
     let select: () -> Void
     @EnvironmentObject var store: Notebook
     var body: some View {
-        rowContent.swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) { store.trash(item) } label: {
-                Label("移到回收站", systemImage: "trash")
-            }.accessibilityIdentifier("swipeTrash")
-            if !item.isDone {
-                Button { store.postpone(item, days: 1) } label: {
-                    Label("延期一天", systemImage: "clock.arrow.circlepath")
-                }.tint(Ink.blue).accessibilityIdentifier("swipePostpone")
+        if let batch {
+            switch batch {
+            case .selectable(let picked):
+                Button(action: select) {
+                    HStack(alignment: .top, spacing: 0) {
+                        badge(picked ? "checkmark.circle.fill" : "circle", color: picked ? Ink.blue : .secondary)
+                            .accessibilityHidden(true)
+                        titleBlock
+                    }.contentShape(Rectangle())
+                }.accessibilityIdentifier("batchIdeaRow").accessibilityAddTraits(picked ? .isSelected : [])
+                    .modifier(RowSurface(active: picked))
+            case .unavailable:
+                HStack(alignment: .top, spacing: 0) {
+                    badge("checklist", color: .secondary).accessibilityHidden(true)
+                    titleBlock
+                }.modifier(RowSurface(active: false))
+                    .accessibilityElement(children: .combine).accessibilityHint("仅可批量选择灵感")
+                    .accessibilityIdentifier("batchExcludedRow")
+            }
+        } else {
+            normalRow.contextMenu {
+                Button(item.pinned ? "取消置顶" : "置顶", systemImage: "pin") { item.pinned.toggle(); store.persist() }
+                RecordActions(item: item, close: {})
+                Button("移到回收站", systemImage: "trash", role: .destructive) { store.trash(item) }
+            }.swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(role: .destructive) { store.trash(item) } label: {
+                    Label("移到回收站", systemImage: "trash")
+                }.accessibilityIdentifier("swipeTrash")
+                if !item.isDone {
+                    Button { store.postpone(item, days: 1) } label: {
+                        Label("延期一天", systemImage: "clock.arrow.circlepath")
+                    }.tint(Ink.blue).accessibilityIdentifier("swipePostpone")
+                }
             }
         }
     }
-    private var rowContent: some View {
+    private var normalRow: some View {
         HStack(alignment: .top, spacing: 0) {
             Button {
                 store.toggle(item)
             } label: {
-                Image(systemName: item.isDone ? "checkmark.circle.fill" : (item.kind == .idea ? "lightbulb.circle" : "circle"))
-                    .font(.system(size: 24)).foregroundStyle(item.isDone ? .green : (item.kind == .idea ? Ink.violet : .secondary))
-                    .frame(width: 44, height: 44)
+                badge(item.isDone ? "checkmark.circle.fill" : (item.kind == .idea ? "lightbulb.circle" : "circle"),
+                      color: item.isDone ? .green : (item.kind == .idea ? Ink.violet : .secondary))
             }.accessibilityLabel(item.isDone ? "恢复：\(item.title)" : "完成：\(item.title)")
                 .accessibilityIdentifier(item.isDone ? "undoDone" : "finishRow")
                 .sensoryFeedback(.success, trigger: item.isDone) { _, value in value }
-            Button(action: select) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        if item.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange) }
-                        if item.priority != 0 { Image(systemName: item.priority == 2 ? "exclamationmark.2" : "exclamationmark").font(.caption.bold()).foregroundStyle(.red) }
-                        if item.pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.orange) }
-                        Text(item.title).strikethrough(item.isDone).font(.body.weight(.medium))
-                            .foregroundStyle(item.isDone ? .secondary : .primary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if item.kind == .idea && !item.note.isEmpty {
-                        Text(item.note).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let due = item.due {
-                        TimelineView(.periodic(from: .now, by: 60)) { tick in
-                            let late = !item.isDone && (item.deadline ?? .distantFuture) <= tick.date
-                            let caption = (late ? "已逾期 · " : "") + Deadline.label(due, timed: item.hasTime)
-                            Label(caption, systemImage: item.calendarID != nil ? "calendar.badge.checkmark" : "clock")
-                                .font(.subheadline).foregroundStyle(late ? Color.red : Color.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    if !item.tags.isEmpty || !item.subtasks.isEmpty {
-                        Text(([item.subtasks.isEmpty ? "" : "☑ \(item.checked.count)/\(item.subtasks.count)"] + item.tags.map { "#" + $0 }).filter { !$0.isEmpty }.joined(separator: "  "))
-                            .font(.caption).foregroundStyle(item.kind == .idea ? Ink.violet : Color.secondary)
-                    }
-                    if item.syncError != nil { Label("日历待处理", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
-                }.padding(.vertical, 10).padding(.trailing, 10).padding(.leading, 3)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.accessibilityIdentifier("openRow")
-        }.padding(.vertical, 5).padding(.horizontal, 6).buttonStyle(.plain)
-            .background(active ? Color.accentColor.opacity(0.12) : Ink.card, in: RoundedRectangle(cornerRadius: 18))
-            .contextMenu {
-                Button(item.pinned ? "取消置顶" : "置顶", systemImage: "pin") { item.pinned.toggle(); store.persist() }
-                RecordActions(item: item, close: {})
-                Button("移到回收站", systemImage: "trash", role: .destructive) { store.trash(item) }
+            Button(action: select) { titleBlock }.accessibilityIdentifier("openRow")
+        }.modifier(RowSurface(active: active))
+    }
+    private func badge(_ icon: String, color: Color) -> some View {
+        Image(systemName: icon).font(.system(size: 24)).foregroundStyle(color).frame(width: 44, height: 44)
+    }
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if item.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange) }
+                if item.priority != 0 { Image(systemName: item.priority == 2 ? "exclamationmark.2" : "exclamationmark").font(.caption.bold()).foregroundStyle(.red) }
+                if item.pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.orange) }
+                Text(item.title).strikethrough(item.isDone).font(.body.weight(.medium))
+                    .foregroundStyle(item.isDone ? .secondary : .primary).fixedSize(horizontal: false, vertical: true)
             }
+            if item.kind == .idea && !item.note.isEmpty {
+                Text(item.note).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let due = item.due {
+                TimelineView(.periodic(from: .now, by: 60)) { tick in
+                    let late = !item.isDone && (item.deadline ?? .distantFuture) <= tick.date
+                    let caption = (late ? "已逾期 · " : "") + Deadline.label(due, timed: item.hasTime)
+                    Label(caption, systemImage: item.calendarID != nil ? "calendar.badge.checkmark" : "clock")
+                        .font(.subheadline).foregroundStyle(late ? Color.red : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !item.tags.isEmpty || !item.subtasks.isEmpty {
+                Text(([item.subtasks.isEmpty ? "" : "☑ \(item.checked.count)/\(item.subtasks.count)"] + item.tags.map { "#" + $0 }).filter { !$0.isEmpty }.joined(separator: "  "))
+                    .font(.caption).foregroundStyle(item.kind == .idea ? Ink.violet : Color.secondary)
+            }
+            if item.syncError != nil { Label("日历待处理", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
+        }.padding(.vertical, 10).padding(.trailing, 10).padding(.leading, 3)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }
+    private struct RowSurface: ViewModifier {
+        let active: Bool
+        func body(content: Content) -> some View {
+            content.padding(.vertical, 5).padding(.horizontal, 6).buttonStyle(.plain)
+                .background(active ? Color.accentColor.opacity(0.12) : Ink.card, in: RoundedRectangle(cornerRadius: 18))
+        }
     }
 }

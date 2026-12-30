@@ -22,6 +22,7 @@ import SwiftData
     @Published var error: String?
     @Published private(set) var undoIDs: [UUID] = []
     @Published var voiceMemos: [VoiceMemo] = []
+    @Published var trashedVoiceMemos: [VoiceMemo] = []
     @Published var voiceJobs: [UUID: VoiceJob] = [:]
     lazy var widgetRecorder = WidgetRecorder(store: self)
     // One exclusive microphone state overrides the last saved result during a take.
@@ -34,8 +35,11 @@ import SwiftData
     private var working: Set<UUID> = []
     private var dirty: Set<UUID> = []
     private var context: ModelContext { container.mainContext }
+    private let saveChanges: (ModelContext) throws -> Void
 
-    init(preview: Bool = false, sample: Bool = false, databaseURL: URL? = nil) throws {
+    init(preview: Bool = false, sample: Bool = false, databaseURL: URL? = nil,
+         saveChanges: @escaping (ModelContext) throws -> Void = { try $0.save() }) throws {
+        self.saveChanges = saveChanges
         // App Groups must not move the existing SwiftData store out of the
         // private app container or share the database with the extension.
         let config = databaseURL.map { ModelConfiguration(url: $0) }
@@ -72,6 +76,15 @@ import SwiftData
                 context.insert(record)
             }
         }
+        if preview && ProcessInfo.processInfo.arguments.contains("-batchIdeas") {
+            for (kind, title) in [(EntryKind.idea, "Sketch A"), (.idea, "Sketch B"),
+                                  (.idea, "Outdoor idea"), (.task, "Sketch task")] {
+                context.insert(Record(Proposal(kind: kind, title: title)))
+            }
+            let completed = Record(Proposal(kind: .idea, title: "Completed idea"))
+            completed.completedAt = .now
+            context.insert(completed)
+        }
         if preview && ProcessInfo.processInfo.arguments.contains("-many") {
             for i in 1...500 {
                 let name = i == 1 ? "一个需要跨行显示的长标题 · ProjectMaterialAndPrototypeRevisionsForTheNextSession" : "时间胶囊 · 记录 \(i)"
@@ -89,7 +102,9 @@ import SwiftData
         #endif
         try context.save()
         records = try context.fetch(FetchDescriptor<Record>(sortBy: [SortDescriptor(\Record.created, order: .reverse)]))
-        voiceMemos = try context.fetch(FetchDescriptor<VoiceMemo>(sortBy: [SortDescriptor(\VoiceMemo.reference, order: .reverse)]))
+        let memos = try context.fetch(FetchDescriptor<VoiceMemo>(sortBy: [SortDescriptor(\VoiceMemo.reference, order: .reverse)]))
+        voiceMemos = memos.filter { $0.deletedAt == nil }
+        trashedVoiceMemos = memos.filter { $0.deletedAt != nil }
         if !preview && databaseURL == nil {
             hideWidgetTitle = UserDefaults.standard.bool(forKey: "hideWidgetTitle")
             snapshotSink = Self.writeVoiceSnapshot
@@ -100,7 +115,7 @@ import SwiftData
     var pending: [Record] { records.filter { $0.pendingSync || $0.syncError != nil } }
 
     @discardableResult func persist() -> Bool {
-        do { try context.save(); return true }
+        do { try saveChanges(context); return true }
         catch {
             context.rollback()
             self.error = "本机保存失败，请检查剩余空间，再试一次。"
@@ -174,15 +189,33 @@ import SwiftData
         commit(item)
     }
     func trash(_ item: Record) { item.deletedAt = Date(); commit(item) }
+    @discardableResult func trashIdeas(_ ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty else { return false }
+        let items = visible.filter { $0.kind == .idea && ids.contains($0.id) }
+        guard !items.isEmpty else { return false }
+        let now = Date()
+        for item in items {
+            item.deletedAt = now
+            prepareCalendarSync(item)
+        }
+        // Publish and schedule system calendar work only after the whole batch saves.
+        guard persist() else { return false }
+        if items.contains(where: { $0.widgetBatch != nil }) { publishVoiceSnapshot() }
+        items.filter(\.pendingSync).forEach { sync($0) }
+        return true
+    }
     func restore(_ item: Record) { item.deletedAt = nil; commit(item) }
     func purge(_ item: Record) {
         guard item.deletedAt != nil, !item.pendingSync, !working.contains(item.id), item.calendarID == nil else { return }
         let keep = records.filter { $0 !== item }; context.delete(item)
         if persist() { records = keep }
     }
-    func commit(_ item: Record) {
+    private func prepareCalendarSync(_ item: Record) {
         item.pendingSync = item.shouldLink || item.calendarID != nil || working.contains(item.id)
         if !item.pendingSync { item.syncError = nil }
+    }
+    func commit(_ item: Record) {
+        prepareCalendarSync(item)
         guard persist() else { return }
         if item.widgetBatch != nil { publishVoiceSnapshot() }
         if item.pendingSync { sync(item) }

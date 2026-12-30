@@ -72,7 +72,9 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
         assert 'com.apple.link.systemProtocol.WidgetConfiguration' in appearance['systemProtocols']
         assert {p['name'] for p in appearance['parameters']} == {'assistant', 'style'}
         enums = {e['identifier']: {c['identifier'] for c in e['cases']} for e in metadata['enums']}
-        assert enums['CaptureAssistant'] == {'Bridget', 'Alf', 'Wanzhou'}
+        posters = {f'{i:02d}' for i in range(1, 19) if i not in (1, 2, 6)}
+        cities = {'01B', '02B', '03B', '06B', '13B', '14B'}
+        assert enums['CaptureAssistant'] == posters | cities | {'Bridget', 'Alf', 'Wanzhou'}
         assert enums['CaptureStyle'] == {'street', 'paper'}
         assert path+'Assets.car' in ipa.namelist()
     print(info['CFBundleIdentifier'], sdk_name, f'arm64 iOS SDK {sdk_version}', len(code))

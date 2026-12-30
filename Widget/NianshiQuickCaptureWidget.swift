@@ -2,6 +2,7 @@ import AppIntents
 import Foundation
 import SwiftUI
 import WidgetKit
+import UIKit
 
 struct CaptureAppearanceIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "速记卡片"
@@ -118,10 +119,21 @@ private struct QuickCaptureWidgetView: View {
     private var recording: Bool { state.phase == .recording }
     private var busy: Bool { state.phase == .processing || state.phase == .starting }
     private var hasSummary: Bool { state.phase == .result || state.phase == .review }
-    private var accent: Color { entry.style == .street ? CapturePoster.lime : .white }
+    private var card: AssistantCard { entry.assistant.card }
+    private var city: Bool { card.theme == .city }
+    private var paper: Bool { card.theme == .paper }
+    private var gilt: Bool { card.theme == .gilt }
+    private var contrast: Bool { entry.style == .paper }
+    private var light: Bool { card.theme == .pop && !contrast && Self.hasArt }
+    private static let hasArt = Bundle.main.url(forResource: "NSCard-01-m", withExtension: "png") != nil
+    private var accent: Color { Color(cardRGB: card.accent) }
+    private var ink: Color { Color(cardRGB: card.ink) }
+    private var foreground: Color { fullColor ? (light ? ink : .white) : .primary }
+    private var frameName: String { card.imageName(medium: medium, recording: recording) }
 
     private var actionLabel: String {
-        if recording { return "结束录音" }
+        if recording { return "立即停止录音" }
+        if state.phase == .starting { return "取消本次录音" }
         if state.phase == .setup { return "重新尝试录音" }
         if state.phase == .failed { return "重试语音速记" }
         return busy ? headline : "开始语音速记"
@@ -134,10 +146,16 @@ private struct QuickCaptureWidgetView: View {
             let label = face(width: geo.size.width, height: geo.size.height)
                 .contentShape(Rectangle())
             Group {
-                if direct && !recording && !busy {
+                if recording || state.phase == .starting {
+                    // No assistant selection or start routing on the stop path.
+                    // A late tap can only stop the session shown on this card.
+                    Button(intent: FinishWidgetRecordingIntent(sessionID: WidgetVoiceRoute.token(state.date))) {
+                        label.invalidatableContent()
+                    }
+                } else if direct && !busy {
                     Button(intent: DirectWidgetVoiceIntent()) { label }
                 } else {
-                    // A delayed Stop must carry the session token. A stale Busy never starts a take.
+                    // A stale Busy never starts a take.
                     Button(intent: WidgetVoiceIntent(snapshot: state, assistant: entry.assistant)) { label }
                 }
             }
@@ -151,14 +169,17 @@ private struct QuickCaptureWidgetView: View {
     }
 
     private func face(width w: CGFloat, height h: CGFloat) -> some View {
-        let inset: CGFloat = medium ? 17 : 14
-        let artWidth = min(h * (medium ? 0.94 : 0.68), w * (medium ? 0.47 : 0.68))
-        return ZStack(alignment: .topTrailing) {
-            CapturePoster(assistant: entry.assistant, style: entry.style, medium: medium,
-                          fullColor: fullColor, artWidth: artWidth)
+        let inset: CGFloat = (gilt ? 0.135 : 0.098) * h
+        return ZStack(alignment: .topLeading) {
+            artwork(width: w, height: h)
+            if fullColor && contrast {
+                LinearGradient(colors: [.black.opacity(0.85), .black.opacity(0.65), .clear],
+                               startPoint: medium ? .leading : .bottom,
+                               endPoint: medium ? UnitPoint(x: 0.6, y: 0.5) : UnitPoint(x: 0.5, y: 0.55))
+            }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) {
-                    actionBadge(size: min(h * 0.31, medium ? 48 : 43))
+                    actionBadge(size: h * (medium ? 0.245 : 0.19))
                     if medium { signature }
                 }
                 Spacer(minLength: 3)
@@ -168,6 +189,7 @@ private struct QuickCaptureWidgetView: View {
                         Text("等待桌面加载").font(.subheadline.bold()).unredacted()
                     } else {
                         caption
+                            .rotationEffect(.degrees(paper && medium ? -5 : 0))
                     }
                 }
                     .frame(maxHeight: h * (medium ? 0.45 : 0.35), alignment: .bottomLeading)
@@ -176,53 +198,89 @@ private struct QuickCaptureWidgetView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.leading, inset)
-            .padding(.trailing, medium ? artWidth + 3 : inset)
+            .padding(.trailing, medium ? w * 0.56 : inset)
             .padding(.top, inset)
-            .padding(.bottom, medium ? 16 : 13)
+            .padding(.bottom, medium ? inset + 3 : 13)
         }
-        .foregroundStyle(fullColor ? Color.white : Color.primary)
+        .foregroundStyle(foreground)
         .frame(width: w, height: h)
         .clipped()
     }
 
-    private var signature: some View {
-        let heights: [CGFloat] = [4, 8, 13, 6, 10, 4, 8, 3]
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: entry.assistant.rawValue.uppercased())
-                .font(.system(size: 15, weight: .black).italic())
-                .lineLimit(1).minimumScaleFactor(0.68)
-            Group {
-                if entry.style == .paper {
-                    Text("剪 纸").font(.caption2.bold()).tracking(2)
-                } else {
-                    HStack(spacing: 2) {
-                        ForEach(heights.indices, id: \.self) { index in
-                            Capsule().frame(width: 3, height: heights[index])
-                        }
-                    }
-                }
-            }
-            .foregroundStyle(fullColor ? accent : Color.primary)
-            .widgetAccentable()
+    // Do not retain all previously selected full-size posters in UIImage's named cache.
+    private func frameImage(recording: Bool) -> UIImage? {
+        let name = card.imageName(medium: medium, recording: recording)
+        guard let path = Bundle.main.path(forResource: name, ofType: "png") else { return nil }
+        return UIImage(contentsOfFile: path)
+    }
+
+    @ViewBuilder private func artwork(width: CGFloat, height: CGFloat) -> some View {
+        // Only the selected size/frame is decoded. Recording art is transient:
+        // processing, review, errors and results all return to the idle frame.
+        if let image = frameImage(recording: recording) ?? frameImage(recording: false) {
+            Image(uiImage: image).resizable()
+                .widgetAccentedRenderingMode(fullColor ? .fullColor : .accentedDesaturated)
+                .frame(width: width, height: height)
+                .opacity(fullColor ? 1 : 0.34)
+                .id(frameName)
+                .transition(reduceMotion ? .identity : .opacity)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: frameName)
+                .accessibilityHidden(true)
+        } else {
+            // Source builds without the personal artwork still allow capture.
+            CapturePoster(assistant: fallbackAssistant, style: entry.style, medium: medium,
+                          fullColor: fullColor, artWidth: min(height * 0.9, width * 0.48))
         }
+    }
+
+    private var fallbackAssistant: CaptureAssistant {
+        switch entry.assistant {
+        case .alf, .card02B: return .alf
+        case .wanzhou, .card01B: return .wanzhou
+        default: return .bridget
+        }
+    }
+
+    private var signature: some View {
+        let heights: [CGFloat] = [4, 7, 12, 8, 4, 9, 14, 10, 6, 8, 4, 6, 3]
+        let tag = recording ? "REC" : busy ? "…" : hasSummary ? "SAVED" : card.signature
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: tag)
+                .font(.system(size: 11, weight: .black, design: gilt ? .serif : .default).italic())
+                .foregroundStyle(gilt && fullColor ? accent : foreground)
+                .lineLimit(1).minimumScaleFactor(0.68)
+            if !city {
+                HStack(spacing: 2) {
+                    ForEach(heights.indices, id: \.self) { index in
+                        Capsule().frame(width: 2.5, height: heights[index])
+                    }
+                }.foregroundStyle(fullColor && !light ? accent : foreground).widgetAccentable()
+            }
+        }
+        .padding(city ? 2 : 0)
+        .background(city && fullColor ? ink : Color.clear)
+        .rotationEffect(.degrees(city || paper ? -7 : 0))
+        .offset(y: city ? -10 : 0)
         .accessibilityHidden(true)
     }
 
     private func actionBadge(size: CGFloat) -> some View {
         let symbol = recording ? "stop.fill" : (state.phase == .setup ? "lock.fill" : "mic.fill")
-        let badge = recording || entry.style == .paper ? CapturePoster.red : accent
-        let icon = recording || entry.style == .paper ? Color.white : CapturePoster.ink
+        let dark = city || gilt || card.theme == .pop
+        let badge: Color = recording ? .red : dark ? ink : paper ? .white : accent
+        let icon: Color = recording ? .white : dark ? accent : ink
+        let shape = RoundedRectangle(cornerRadius: paper && !recording ? size * 0.14 : size / 2)
         return ZStack {
-            // Shape, not just hue: iOS may replace *all* colors on tinted/clear Home Screens.
-            RoundedRectangle(cornerRadius: entry.style == .street ? size / 2 : size * 0.14)
-                .fill(fullColor ? badge : Color.primary.opacity(0.16))
-                .rotationEffect(.degrees(entry.style == .paper ? -8 : 0))
+            shape.fill(fullColor ? badge : Color.primary.opacity(0.16))
+                .overlay(shape.stroke(fullColor ? (recording ? Color.white : accent) : .clear, lineWidth: 1.2))
+                .shadow(color: fullColor && paper ? accent : .clear, radius: 0, x: 3, y: 3)
+                .rotationEffect(.degrees(paper ? -9 : 0))
             Image(systemName: symbol)
                 .font(.system(size: size * 0.49, weight: .heavy))
                 .opacity(busy ? 0 : 1)
                 .contentTransition(.symbolEffect(.replace))
             // Keep the ring in the view tree so WidgetKit can interpolate the new angle.
-            // The elapsed time below keeps advancing after the short transition ends.
+            // Elapsed audio time only belongs to the recording state.
             Circle().trim(from: 0, to: 0.72)
                 .stroke(style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
                 .padding(size * 0.23)
@@ -243,34 +301,43 @@ private struct QuickCaptureWidgetView: View {
                     Image(systemName: categorySymbol).font(.system(size: medium ? 17 : 14, weight: .bold))
                 }
                 Text(verbatim: headline)
-                    .font(medium ? .title2.weight(.black) : .headline.weight(.heavy))
+                    .font(.system(size: medium ? (hasSummary || busy ? 22 : 27) : 18,
+                                  weight: gilt ? .bold : .black, design: gilt ? .serif : .default))
                     .lineLimit(1).minimumScaleFactor(0.68)
                     .contentTransition(.opacity)
             }
             .foregroundStyle(headlineColor)
             .layoutPriority(1)
             HStack(spacing: 6) {
-                if recording || state.phase == .processing {
-                    let end = state.date.addingTimeInterval(recording ? 60 : 120)
+                if recording {
+                    let end = state.date.addingTimeInterval(60)
                     Text(timerInterval: state.date...end, countsDown: false, showsHours: false)
                         .monospacedDigit().fontWeight(.bold)
-                        .foregroundStyle(fullColor ? accent : Color.primary)
+                        .foregroundStyle(detailColor)
                         .frame(width: medium ? 47 : 38, alignment: .leading)
                 }
                 Text(verbatim: detail)
                     .lineLimit(hasSummary && medium ? 2 : 1)
                     .privacySensitive(hasSummary && !hidden)
             }
-            .font(medium ? .subheadline.weight(.medium) : .caption.weight(.medium))
+            .font(.system(size: medium ? 12 : 11, weight: .semibold))
             .minimumScaleFactor(0.75)
-            .foregroundStyle(fullColor ? Color.white.opacity(0.86) : Color.secondary)
+            .foregroundStyle(detailColor)
+            .padding(.horizontal, paper && medium ? 6 : 0)
+            .padding(.vertical, paper && medium ? 1 : 0)
+            .background(paper && medium && fullColor ? Color.white : .clear)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var detailColor: Color {
+        if !fullColor { return .primary }
+        if paper && medium { return ink }
+        return light || paper || contrast ? foreground : accent
+    }
     private var headlineColor: Color {
-        guard fullColor else { return .primary }
+        guard fullColor, !light else { return foreground }
         guard !hidden, hasSummary, let category = state.category else { return .white }
         return category == .idea ? Color(red: 0.51, green: 0.84, blue: 1) : Color(red: 1, green: 0.72, blue: 0.36)
     }
@@ -302,7 +369,7 @@ private struct QuickCaptureWidgetView: View {
         case .setup: return "需要授权"
         case .starting: return "正在准备"
         case .recording: return "正在录音"
-        case .processing: return "正在整理"
+        case .processing: return "录音已停止"
         case .failed: return failureCopy.headline
         case .result, .review:
             let kind: String
@@ -320,13 +387,13 @@ private struct QuickCaptureWidgetView: View {
         switch state.phase {
         case .idle:
             switch entry.connection {
-            case .shared: return "灵感、待办或提醒"
+            case .shared: return "灵感 · 待办 · 提醒"
             case .waiting: return "请到念时检查共享"
             case .unavailable: return medium ? "签名缺少共享，无法回显" : "签名不支持回显"
             }
         case .setup: return medium ? "念时设置 → 语音与快捷入口" : "请到念时设置中授权"
-        case .starting: return "正在连接麦克风"
-        case .recording: return medium ? "再点或停顿 4 秒" : "再点结束"
+        case .starting: return "轻点取消录音"
+        case .recording: return medium ? "轻点立即停止" : "点按停止"
         case .processing: return "识别与分类中…"
         case .failed: return failureCopy.hint
         case .result, .review:
@@ -353,9 +420,17 @@ private struct QuickCaptureWidgetView: View {
     NianshiQuickCaptureWidget()
 } timeline: {
     QuickCaptureEntry(date: .now, snapshot: .empty, assistant: .wanzhou, style: .paper)
-    QuickCaptureEntry(date: .now, snapshot: .init(phase: .recording))
+    QuickCaptureEntry(date: .now, snapshot: .empty, assistant: .card14B)
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .recording), assistant: .card14B)
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .processing))
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .review, category: .reminder, title: "明早九点带伞"), assistant: .alf)
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .failed, failure: .timeout))
 }
 #endif
+
+private extension Color {
+    init(cardRGB value: UInt32) {
+        self.init(red: Double(value >> 16) / 255, green: Double((value >> 8) & 255) / 255,
+                  blue: Double(value & 255) / 255)
+    }
+}
