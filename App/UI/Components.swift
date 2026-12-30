@@ -95,12 +95,12 @@ private struct CountdownSchedule: TimelineSchedule {
             if lowFrequency {
                 step = 60
             } else if timed && delta > 0 && delta < 86400 {
-                step = delta < 1 ? max(0.05, delta + 0.01) : 1
+                step = delta < 1 ? Swift.max(0.05, delta + 0.01) : 1
             } else if timed && delta >= 86400 {
                 let toDay = delta - 86400
-                step = toDay < 60 ? max(1, toDay + 0.05) : 60
+                step = toDay < 60 ? Swift.max(1, toDay + 0.05) : 60
             } else if !timed && delta > 0 && delta < 60 {
-                step = max(1, delta + 0.05)
+                step = Swift.max(1, delta + 0.05)
             } else {
                 step = 60
             }
