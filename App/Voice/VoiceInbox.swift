@@ -30,6 +30,8 @@ import WidgetKit
 
 extension Notebook {
     typealias VoiceParser = @MainActor (String, Date) async throws -> [Proposal]
+    // Short enough that primary timeout + backup failover fits inside iOS's ~25-30s background lease.
+    static let voiceParseTimeout: TimeInterval = 12
     var processingVoiceIDs: Set<UUID> { Set(voiceJobs.keys) }
 
     // Until submission the partial is only in the database, not actionable in
@@ -84,7 +86,7 @@ extension Notebook {
                 if let parser { proposals = try await parser(memo.text, memo.reference) }
                 else if let provider = ai.configuration.activeProvider, !provider.baseURL.isEmpty, !provider.defaultModel.isEmpty {
                     // A locked Keychain isn't the same as an unconfigured service.
-                    proposals = try await ai.parse(memo.text, now: memo.reference)
+                    proposals = try await ai.parse(memo.text, now: memo.reference, timeout: Self.voiceParseTimeout)
                 }
                 else { proposals = [LocalVoiceClassifier.classify(memo.text)].compactMap { $0 } }
                 // A canceled request can still produce a late successful response.
@@ -102,7 +104,7 @@ extension Notebook {
                 }
             } catch {
                 guard !Task.isCancelled, voiceJobs[id] === job else { return }
-                keepForReview(memo, problem: "AI 整理未完成。")
+                keepForReview(memo, problem: AIError.message(for: error))
             }
         }
     }
@@ -219,20 +221,124 @@ extension Notebook {
         return .task
     }
 
+    func widgetFeed(at now: Date = .now) -> WidgetFeed {
+        let calendar = Calendar.current
+        let entries = visible
+        let openTasks = entries.filter { $0.kind == .task && !$0.isDone }.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            let left = a.due.map { Deadline.at($0, timed: a.hasTime, calendar: calendar) } ?? .distantFuture
+            let right = b.due.map { Deadline.at($0, timed: b.hasTime, calendar: calendar) } ?? .distantFuture
+            if left != right { return left < right }
+            return a.created > b.created
+        }
+        let openIdeas = entries.filter { $0.kind == .idea && !$0.isDone }.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            return a.created > b.created
+        }
+        let overdueTaskCount = openTasks.filter { item in
+            item.due.map { Deadline.at($0, timed: item.hasTime, calendar: calendar) <= now } ?? false
+        }.count
+        let todayOpenCount = openTasks.filter { item in
+            guard let due = item.due else { return false }
+            return calendar.isDate(due, inSameDayAs: now)
+                || Deadline.at(due, timed: item.hasTime, calendar: calendar) <= now
+        }.count
+        let doneTodayCount = entries.filter { item in
+            item.kind == .task && item.completedAt.map { calendar.isDate($0, inSameDayAs: now) } == true
+        }.count
+        let taskItems = hideWidgetTitle ? [] : Array(openTasks.lazy.map(Self.makeFeedItem).filter { !$0.title.isEmpty }.prefix(6))
+        let ideaItems = hideWidgetTitle ? [] : Array(openIdeas.lazy.map(Self.makeFeedItem).filter { !$0.title.isEmpty }.prefix(6))
+        return WidgetFeed(
+            tasks: taskItems,
+            ideas: ideaItems,
+            openTaskCount: openTasks.count,
+            overdueTaskCount: overdueTaskCount,
+            openIdeaCount: openIdeas.count,
+            doneTodayCount: doneTodayCount,
+            totalTodayCount: todayOpenCount + doneTodayCount,
+            hidden: hideWidgetTitle,
+            updatedAt: now
+        )
+    }
+
+    private static func makeFeedItem(_ record: Record) -> WidgetFeedItem {
+        let validDone = Set(record.checked.filter { record.subtasks.indices.contains($0) }).count
+        return WidgetFeedItem(
+            id: record.id,
+            kind: record.kind == .idea ? .idea : .todo,
+            title: record.title,
+            notePreview: record.kind == .idea ? record.note : "",
+            due: record.due,
+            hasTime: record.hasTime,
+            pinned: record.pinned,
+            favorite: record.favorite,
+            priority: record.priority,
+            subtaskDone: validDone,
+            subtaskTotal: record.subtasks.count,
+            hasCalendar: record.calendarID != nil,
+            tags: record.tags
+        )
+    }
+
     func refreshWidgetAccess(forceReload: Bool = false) {
-        if forceReload { lastSnapshot = nil }
+        if forceReload { lastSnapshot = nil; lastWidgetFeed = nil }
         if WidgetRecorder.hasWidgetAccess {
             if widgetStatus?.phase == .setup { widgetStatus = nil }
         } else if widgetStatus == nil || widgetStatus?.phase == .failed {
             widgetStatus = CaptureSnapshot(phase: .setup, date: .distantPast)
         }
-        publishVoiceSnapshot()
-        if forceReload { Self.reloadCaptureCards() }
+        if forceReload {
+            publishWidgetFeed(reload: false)
+            publishVoiceSnapshot()
+            Self.reloadCaptureCards()
+        } else {
+            publishWidgetChanges(snapshot: true)
+        }
     }
 
-    func publishVoiceSnapshot(retry: Bool = true) {
+    func publishWidgetChanges(snapshot: Bool) {
+        if snapshot {
+            let hadSnapshot = lastSnapshot != nil
+            let feedChanged = publishWidgetFeed(reload: false)
+            let snapshotChanged = publishVoiceSnapshot()
+            if feedChanged && (!snapshotChanged || !hadSnapshot) && usesDefaultWidgetFeedSink {
+                Self.reloadCaptureCards()
+            }
+        } else {
+            publishWidgetFeed(reload: true)
+        }
+    }
+
+    @discardableResult
+    func publishWidgetFeed(reload: Bool = true) -> Bool {
+        let feed = widgetFeed()
+        if let lastWidgetFeed, feed.hasSameContent(as: lastWidgetFeed) { return false }
+        let written: Bool
+        if usesDefaultWidgetFeedSink {
+            written = Self.writeWidgetFeed(feed, reload: reload)
+        } else {
+            written = widgetFeedSink?(feed) != false
+        }
+        guard written else {
+            lastWidgetFeed = nil
+            return false
+        }
+        lastWidgetFeed = feed
+        return true
+    }
+
+    static func writeWidgetFeed(_ feed: WidgetFeed, reload: Bool = true) -> Bool {
+        guard CaptureSnapshotStore.isAvailable else { return false }
+        if CaptureSnapshotStore.feed().hasSameContent(as: feed) { return true }
+        guard CaptureSnapshotStore.saveFeed(feed) else { return false }
+        if reload { reloadCaptureCards() }
+        return true
+    }
+
+    @discardableResult
+    func publishVoiceSnapshot(retry: Bool = true) -> Bool {
         let snapshot = voiceSnapshot()
-        guard snapshot != lastSnapshot else { return }
+        guard snapshot != lastSnapshot else { return false }
         guard snapshotSink?(snapshot) != false else {
             // Recompute rather than replay a stale title after a newer deletion.
             lastSnapshot = nil
@@ -242,9 +348,10 @@ extension Notebook {
                     self?.publishVoiceSnapshot(retry: false)
                 }
             }
-            return
+            return false
         }
         lastSnapshot = snapshot
+        return true
     }
 
     static func writeVoiceSnapshot(_ snapshot: CaptureSnapshot) -> Bool {

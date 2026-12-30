@@ -393,6 +393,60 @@ final class VoiceTests: XCTestCase {
         XCTAssertTrue(store.voiceMemos.isEmpty)
     }
 
+    @MainActor
+    func testStopActiveRecordingCancelsStartingStopsListeningAndIgnoresStaleTaps() async throws {
+        let store = try Notebook(preview: true)
+        let widget = store.widgetRecorder
+        store.reviewEveryVoice = { false }
+        store.voiceParserOverride = { text, _ in [Proposal(kind: .idea, title: text)] }
+
+        // Stale stop tap while idle must never start a recording.
+        widget.stopActiveRecording()
+        XCTAssertEqual(widget.phase, .idle)
+        XCTAssertNil(store.widgetStatus)
+
+        // Stop tap during .starting cancels preparation and prevents late mic activation.
+        let startingRig = VoiceRig()
+        let gate = VoicePermissionGate()
+        startingRig.microphone = { await gate.wait() }
+        let pendingStart = Task { await widget.start(startingRig.recorder) }
+        defer { gate.reply(false) }
+        await waitFor([gate.waiting])
+        XCTAssertEqual(widget.phase, .starting)
+        widget.stopActiveRecording()
+        XCTAssertEqual(widget.phase, .idle)
+        XCTAssertNil(store.widgetStatus)
+        gate.reply(true)
+        await pendingStart.value
+        XCTAssertTrue(startingRig.inputs.isEmpty)
+        XCTAssertFalse(startingRig.recorder.isRecording)
+
+        // Stop tap during .listening stops audio synchronously and ignores repeated/stale taps.
+        let rig = VoiceRig()
+        await widget.start(rig.recorder)
+        let input = try XCTUnwrap(rig.inputs.last)
+        input.words("桌面轻点立即停止", at: 1)
+        XCTAssertEqual(widget.phase, .listening)
+        widget.stopActiveRecording()
+        XCTAssertEqual(widget.phase, .finishing)
+        XCTAssertEqual(input.endAudioCalls, 1)
+        XCTAssertFalse(rig.recorder.isRecording)
+        XCTAssertEqual(store.widgetStatus?.phase, .processing)
+
+        // Repeated stop while finishing is a no-op.
+        widget.stopActiveRecording()
+        XCTAssertEqual(input.endAudioCalls, 1)
+
+        input.words("桌面轻点立即停止。", at: 2, final: true)
+        await waitForWidgetSubmission(widget)
+        XCTAssertEqual(widget.phase, .submitted)
+
+        // Late stop after submission never starts a new recording.
+        widget.stopActiveRecording()
+        XCTAssertEqual(widget.phase, .submitted)
+        XCTAssertEqual(rig.inputs.count, 1)
+    }
+
     func testWidgetStopsAfterFourQuietSecondsOrAfterTheLastWordsEvenWithSteadyNoise() {
         var timer = WidgetPauseTimer(automatic: true)
         XCTAssertFalse(timer.shouldFinish(elapsed: .milliseconds(3999), transcript: "", level: 0))

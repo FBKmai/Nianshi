@@ -207,15 +207,19 @@ struct WidgetPauseTimer {
         store.publishVoiceSnapshot()
     }
 
-    func finishIfCurrent(_ command: String) {
-        guard command == token else { return }
+    func stopActiveRecording() {
         // The activity is visible before audio authorization has returned.
         if phase == .starting {
             cancel()
             WidgetTapReport.save("已取消准备录音")
-        } else {
+        } else if phase == .listening {
             finish()
         }
+    }
+
+    func finishIfCurrent(_ command: String) {
+        guard command == token else { return }
+        stopActiveRecording()
     }
 
     private enum StopReason: String {

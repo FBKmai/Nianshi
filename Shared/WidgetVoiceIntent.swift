@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import WidgetKit
 
 // Appearance belongs to each widget, but the device has only one microphone.
 nonisolated enum CaptureAssistant: String, AppEnum, Codable {
@@ -150,6 +151,34 @@ struct DirectWidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     }
 }
 
+// Parameter-free stop action matching DirectWidgetVoiceIntent's compiled metadata.
+// Keeps Home Screen stop/cancel taps off LNAction parameter resolution while ensuring
+// a stale recording/starting card can never start a new take.
+struct StopWidgetRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "停止念时录音"
+    static let isDiscoverable = false
+    static let openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static let supportedModes: IntentModes = .background
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+
+    @MainActor func perform() async throws -> some IntentResult {
+        #if NIANSHI_APP
+        do {
+            try Notebook.current().widgetRecorder.stopActiveRecording()
+        } catch {
+            WidgetTapReport.save("无法打开本地记录")
+            _ = Notebook.writeVoiceSnapshot(CaptureSnapshot(phase: .failed, failure: .storage))
+        }
+        #else
+        try requireMainApp()
+        #endif
+        return .result()
+    }
+}
+
 struct WidgetVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "桌面语音速记"
     static let isDiscoverable = false
@@ -202,19 +231,58 @@ struct FinishWidgetRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static let openAppWhenRun = false
     @available(iOS 26.0, *)
     static let supportedModes: IntentModes = .background
+    static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
 
-    @Parameter(title: "本次录音") var sessionID: String
+    @Parameter(title: "本次录音", default: "") var sessionID: String
     init() {}
     init(sessionID: String) { self.sessionID = sessionID }
 
     @MainActor func perform() async throws -> some IntentResult {
         #if NIANSHI_APP
-        try Notebook.current().widgetRecorder.finishIfCurrent(sessionID)
+        do {
+            let recorder = try Notebook.current().widgetRecorder
+            if sessionID.isEmpty {
+                recorder.stopActiveRecording()
+            } else {
+                recorder.finishIfCurrent(sessionID)
+            }
+        } catch {
+            WidgetTapReport.save("无法打开本地记录")
+            _ = Notebook.writeVoiceSnapshot(CaptureSnapshot(phase: .failed, failure: .storage))
+        }
         #else
         try requireMainApp()
         #endif
+        return .result()
+    }
+}
+
+// Pure widget UI intent: toggles the Large / ExtraLarge feed tab in the shared
+// container and reloads that widget kind without touching audio or opening the app.
+struct SwitchWidgetFeedTabIntent: AppIntent {
+    static let title: LocalizedStringResource = "切换桌面列表分类"
+    static let isDiscoverable = false
+    static let openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static let supportedModes: IntentModes = .background
+
+    @Parameter(title: "列表分类", default: .todo) var tab: WidgetFeedTab
+    @Parameter(title: "卡片类型", default: "direct") var scope: String
+
+    init() {}
+    init(tab: WidgetFeedTab, direct: Bool) {
+        self.tab = tab
+        self.scope = direct ? "direct" : "configurable"
+    }
+
+    func perform() async throws -> some IntentResult {
+        let target: CaptureSnapshotStore.TabScope = scope == "configurable" ? .configurable : .direct
+        _ = CaptureSnapshotStore.saveWidgetTab(tab, for: target)
+        WidgetCenter.shared.reloadTimelines(
+            ofKind: target == .direct ? CaptureSnapshotStore.directKind : CaptureSnapshotStore.widgetKind
+        )
         return .result()
     }
 }

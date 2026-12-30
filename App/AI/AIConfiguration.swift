@@ -213,6 +213,10 @@ protocol AIKeyStore {
 struct AIKeychain: AIKeyStore {
     private let service = "com.nianshi.ai.provider-key.v1"
 
+    // Background widget voice classification can run right after the user locks the screen.
+    // AfterFirstUnlockThisDeviceOnly keeps keys device-local while allowing locked-screen reads.
+    var accessibility: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+
     private func query(_ id: UUID) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
@@ -220,16 +224,35 @@ struct AIKeychain: AIKeyStore {
          kSecAttrSynchronizable as String: false]
     }
 
+    func updateAttributes(for data: Data) -> [String: Any] {
+        [kSecValueData as String: data,
+         kSecAttrAccessible as String: accessibility]
+    }
+
+    func addAttributes(for id: UUID, data: Data) -> [String: Any] {
+        var item = query(id)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = accessibility
+        return item
+    }
+
     func credential(for id: UUID) throws -> AICredential? {
         var lookup = query(id)
         lookup[kSecReturnData as String] = true
+        lookup[kSecReturnAttributes as String] = true
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data,
+        guard status == errSecSuccess,
+              let dictionary = item as? [String: Any],
+              let data = dictionary[kSecValueData as String] as? Data,
               let credential = try? JSONDecoder().decode(AICredential.self, from: data) else {
             throw AIError.keychain
+        }
+        // Best-effort in-place upgrade for keys originally saved with WhenUnlockedThisDeviceOnly.
+        if (dictionary[kSecAttrAccessible as String] as? String) != (accessibility as String) {
+            _ = SecItemUpdate(query(id) as CFDictionary, [kSecAttrAccessible as String: accessibility] as CFDictionary)
         }
         return credential
     }
@@ -242,13 +265,12 @@ struct AIKeychain: AIKeyStore {
             return
         }
         guard let data = try? JSONEncoder().encode(credential) else { throw AIError.keychain }
-        let updated = SecItemUpdate(lookup as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let updated = SecItemUpdate(lookup as CFDictionary, updateAttributes(for: data) as CFDictionary)
         if updated == errSecSuccess { return }
         guard updated == errSecItemNotFound else { throw AIError.keychain }
-        var item = lookup
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw AIError.keychain }
+        guard SecItemAdd(addAttributes(for: id, data: data) as CFDictionary, nil) == errSecSuccess else {
+            throw AIError.keychain
+        }
     }
 }
 

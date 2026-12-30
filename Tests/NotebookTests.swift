@@ -82,6 +82,60 @@ final class NotebookTests: XCTestCase {
         XCTAssertTrue(book.visible.isEmpty)
     }
 
+    @MainActor func testBatchUndoClearsSyncErrorWhenNoCalendarRemovalNeeded() async throws {
+        let book = try Notebook(preview: true)
+        let first = Proposal(kind: .task, title: "第一条")
+        let second = Proposal(kind: .task, title: "第二条")
+        book.updateDraft("原话")
+        XCTAssertTrue(book.insert([first, second], source: "原话", links: [], clearDraft: true, allowUndo: true))
+        let a = try XCTUnwrap(book.visible.first { $0.id == first.id })
+        let b = try XCTUnwrap(book.visible.first { $0.id == second.id })
+        a.syncError = "Old calendar error"
+        b.calendarID = "existing-calendar-link"
+        b.syncError = "Old calendar error"
+        XCTAssertTrue(book.persist())
+
+        book.undoBatch()
+        XCTAssertTrue(book.visible.isEmpty)
+        XCTAssertEqual(book.draft.text, "原话")
+        XCTAssertFalse(a.pendingSync)
+        XCTAssertNil(a.syncError)
+        XCTAssertTrue(b.pendingSync)
+        XCTAssertEqual(b.calendarID, "existing-calendar-link")
+    }
+
+    @MainActor func testCommitReturnsPersistOutcomeAndIgnoresStaleStoreError() async throws {
+        enum SaveError: Error { case unavailable }
+        var shouldFail = false
+        let book = try Notebook(preview: true, saveChanges: { context in
+            if shouldFail { throw SaveError.unavailable }
+            try context.save()
+        })
+        let proposal = Proposal(kind: .idea, title: "原标题")
+        XCTAssertTrue(book.insert([proposal], source: "", links: []))
+        let item = try XCTUnwrap(book.visible.first)
+        item.widgetBatch = UUID()
+        XCTAssertTrue(book.persist())
+        var snapshots: [CaptureSnapshot] = []
+        book.snapshotSink = { snapshots.append($0); return true }
+        book.publishVoiceSnapshot()
+        XCTAssertEqual(snapshots.last?.title, "原标题")
+
+        shouldFail = true
+        item.title = "保存失败的标题"
+        XCTAssertFalse(book.commit(item))
+        XCTAssertEqual(item.title, "原标题")
+        XCTAssertNotNil(book.error)
+        XCTAssertEqual(snapshots.count, 1)
+
+        // A stale store.error from an earlier failure must not cause a subsequent commit to report failure.
+        shouldFail = false
+        item.title = "更新后的标题"
+        XCTAssertTrue(book.commit(item))
+        XCTAssertEqual(item.title, "更新后的标题")
+        XCTAssertEqual(snapshots.last?.title, "更新后的标题")
+    }
+
     @MainActor func testOverdueNeverDisappearsAndChecklistSurvivesLifecycle() async throws {
         let book = try Notebook(preview: true)
         let proposal = Proposal(kind: .idea, title: "归集资料", due: Date().addingTimeInterval(-86400), subtasks: ["", "收集", "校对"])
@@ -333,6 +387,84 @@ final class NotebookTests: XCTestCase {
         let relocated = try XCTUnwrap(CivilDay.date(CivilDay.key(date, zone: shanghai), zone: la))
         XCTAssertEqual(CivilDay.key(relocated, zone: la), label)
         XCTAssertNotEqual(relocated, date)
+    }
+
+    @MainActor func testWidgetFeedSortingCountsPrivacyAndMutationPublishing() async throws {
+        let book = try Notebook(preview: true)
+        var published: [WidgetFeed] = []
+        book.widgetFeedSink = { published.append($0); return true }
+
+        let calendar = Calendar.current
+        let todayStart = calendar.startOfDay(for: Date())
+        let now = try XCTUnwrap(calendar.date(byAdding: .hour, value: 14, to: todayStart))
+        let overdueDue = try XCTUnwrap(calendar.date(byAdding: .hour, value: 10, to: todayStart))
+        let laterTodayDue = try XCTUnwrap(calendar.date(byAdding: .hour, value: 18, to: todayStart))
+        let tomorrowDue = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: todayStart))
+
+        let pinnedTask = Proposal(kind: .task, title: "置顶待办", due: tomorrowDue, hasTime: false, subtasks: ["第一步", "第二步"], tags: ["工作", "重要", "第三标签"])
+        let overdueTask = Proposal(kind: .task, title: "逾期事项", note: "私密待办备注", due: overdueDue, hasTime: true, priority: 2)
+        let todayTask = Proposal(kind: .task, title: "今天下午事项", due: laterTodayDue, hasTime: true)
+        let doneTodayTask = Proposal(kind: .task, title: "今天已完成", due: laterTodayDue, hasTime: true)
+        let pinnedIdea = Proposal(kind: .idea, title: "置顶灵感", note: "把雨声做成地图", tags: ["声音"])
+        let newerIdea = Proposal(kind: .idea, title: "最新灵感", note: "桌边小灯")
+        let olderIdea = Proposal(kind: .idea, title: "较早灵感", note: "旧笔记")
+
+        XCTAssertTrue(book.insert([pinnedTask, overdueTask, todayTask, doneTodayTask, pinnedIdea, newerIdea, olderIdea],
+                                  source: "", links: [], checks: [[0]]))
+        XCTAssertFalse(published.isEmpty)
+
+        let byID = Dictionary(uniqueKeysWithValues: book.records.map { ($0.id, $0) })
+        try XCTUnwrap(byID[pinnedTask.id]).pinned = true
+        try XCTUnwrap(byID[pinnedTask.id]).calendarID = "cal-1"
+        try XCTUnwrap(byID[doneTodayTask.id]).completedAt = now
+        try XCTUnwrap(byID[pinnedIdea.id]).pinned = true
+        try XCTUnwrap(byID[olderIdea.id]).created = now.addingTimeInterval(-3600)
+        try XCTUnwrap(byID[newerIdea.id]).created = now.addingTimeInterval(-60)
+        XCTAssertTrue(book.persist())
+
+        let feed = book.widgetFeed(at: now)
+        XCTAssertFalse(feed.hidden)
+        XCTAssertEqual(feed.tasks.map(\.id), [pinnedTask.id, overdueTask.id, todayTask.id])
+        XCTAssertEqual(feed.ideas.map(\.id), [pinnedIdea.id, newerIdea.id, olderIdea.id])
+        XCTAssertEqual(feed.openTaskCount, 3)
+        XCTAssertEqual(feed.overdueTaskCount, 1)
+        XCTAssertEqual(feed.openIdeaCount, 3)
+        XCTAssertEqual(feed.doneTodayCount, 1)
+        // overdueTask is also due today, so totalTodayCount must count it once (overdue + laterToday + doneToday = 3).
+        XCTAssertEqual(feed.totalTodayCount, 3)
+
+        let firstTask = try XCTUnwrap(feed.tasks.first)
+        XCTAssertTrue(firstTask.pinned)
+        XCTAssertTrue(firstTask.hasCalendar)
+        XCTAssertEqual(firstTask.subtaskDone, 1)
+        XCTAssertEqual(firstTask.subtaskTotal, 2)
+        XCTAssertEqual(firstTask.tags, ["工作", "重要"])
+        XCTAssertEqual(feed.tasks.first(where: { $0.id == overdueTask.id })?.notePreview, "")
+        XCTAssertEqual(feed.ideas.first?.notePreview, "把雨声做成地图")
+
+        // Privacy mode strips all items while keeping accurate counts.
+        book.hideWidgetTitle = true
+        let hiddenFeed = book.widgetFeed(at: now)
+        XCTAssertTrue(hiddenFeed.hidden)
+        XCTAssertTrue(hiddenFeed.tasks.isEmpty)
+        XCTAssertTrue(hiddenFeed.ideas.isEmpty)
+        XCTAssertEqual(hiddenFeed.openTaskCount, 3)
+        XCTAssertEqual(hiddenFeed.overdueTaskCount, 1)
+        XCTAssertEqual(hiddenFeed.openIdeaCount, 3)
+        XCTAssertEqual(hiddenFeed.doneTodayCount, 1)
+        XCTAssertEqual(hiddenFeed.totalTodayCount, 3)
+
+        // Mutations publish updated feeds through widgetFeedSink.
+        book.hideWidgetTitle = false
+        let countBefore = published.count
+        book.convert(try XCTUnwrap(byID[newerIdea.id]))
+        XCTAssertEqual(published.count, countBefore + 1)
+        XCTAssertEqual(published.last?.openTaskCount, 4)
+        XCTAssertEqual(published.last?.openIdeaCount, 2)
+
+        book.trash(try XCTUnwrap(byID[olderIdea.id]))
+        XCTAssertEqual(published.count, countBefore + 2)
+        XCTAssertEqual(published.last?.openIdeaCount, 1)
     }
 }
 

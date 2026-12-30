@@ -48,12 +48,36 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
     groups.add(group)
     metadata = json.loads(ipa.read(path+'Metadata.appintents/extract.actionsdata'))
     actions = metadata['actions']
-    recording_actions = {'DirectWidgetVoiceIntent', 'WidgetVoiceIntent', 'FinishWidgetRecordingIntent'}
-    required = {'QuickCaptureIntent'} | recording_actions
+    recording_actions = {
+        'DirectWidgetVoiceIntent',
+        'StopWidgetRecordingIntent',
+        'WidgetVoiceIntent',
+        'FinishWidgetRecordingIntent',
+    }
+    required = {'QuickCaptureIntent', 'SwitchWidgetFeedTabIntent'} | recording_actions
     assert required.issubset(actions), (path, required.difference(actions))
+    # Pure widget UI tab switcher runs in background without audio/live-activity protocols.
+    switch_intent = actions['SwitchWidgetFeedTabIntent']
+    assert switch_intent['openAppWhenRun'] is False and switch_intent['supportedModes'] == 1, (
+        path, 'SwitchWidgetFeedTabIntent', 'not background-only'
+    )
+    assert 'com.apple.link.systemProtocol.ForegroundContinuable' not in switch_intent.get('systemProtocols', []), (
+        path, 'SwitchWidgetFeedTabIntent'
+    )
+    for param in switch_intent.get('parameters', []):
+        has_default = 'LNValueTypeSpecificMetadataKeyDefaultValue' in param.get('typeSpecificMetadata', [])
+        assert param.get('isOptional') or has_default, (
+            path, 'SwitchWidgetFeedTabIntent', param.get('name'), 'tab-switch parameter must be optional or have a default'
+        )
     # The Control Center OpenIntent remains separate. All recording actions
     # must be background-only in the compiled metadata, not just the source.
-    assert not actions['DirectWidgetVoiceIntent'].get('parameters'), 'direct tap must have no parameters'
+    for action in ('DirectWidgetVoiceIntent', 'StopWidgetRecordingIntent'):
+        assert not actions[action].get('parameters'), (path, action, 'Home Screen direct/stop tap must have no parameters')
+    for action in ('DirectWidgetVoiceIntent', 'StopWidgetRecordingIntent', 'WidgetVoiceIntent'):
+        intent = actions[action]
+        assert intent.get('authenticationPolicy') == 1 and intent.get('isAuthPolExplicit') is True, (
+            path, action, 'expected explicit requiresAuthentication policy'
+        )
     for action in recording_actions:
         intent = actions[action]
         assert intent['openAppWhenRun'] is False and intent['supportedModes'] == 1, (path, action, 'not background-only')
@@ -62,6 +86,11 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
         assert 'com.apple.link.systemProtocol.SessionStarting' in protocols, (path, action, 'missing LiveActivityIntent')
         assert intent.get('allowedTargets') == [{'type': 1}], (path, action, 'expected allowedTargets to be .main only')
         assert 'com.apple.link.systemProtocol.ForegroundContinuable' not in protocols, (path, action)
+        for param in intent.get('parameters', []):
+            has_default = 'LNValueTypeSpecificMetadataKeyDefaultValue' in param.get('typeSpecificMetadata', [])
+            assert param.get('isOptional') or has_default, (
+                path, action, param.get('name'), 'recording intent parameter must be optional or have a default'
+            )
     if path == main:
         assert 'CFBundleIcons' in info
         assert info['NSSupportsLiveActivities'] is True and 'audio' in info['UIBackgroundModes']
@@ -76,6 +105,7 @@ for path, name in [(main, '念时'), (main+'PlugIns/NianshiWidget.appex/', '念�
         cities = {'01B', '02B', '03B', '06B', '13B', '14B'}
         assert enums['CaptureAssistant'] == posters | cities | {'Bridget', 'Alf', 'Wanzhou'}
         assert enums['CaptureStyle'] == {'street', 'paper'}
+        assert enums['WidgetFeedTab'] == {'todo', 'idea'}
         assert path+'Assets.car' in ipa.namelist()
     print(info['CFBundleIdentifier'], sdk_name, f'arm64 iOS SDK {sdk_version}', len(code))
 assert len(groups) == 1, 'App and widget group identifiers disagree'

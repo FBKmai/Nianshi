@@ -8,7 +8,6 @@ struct CaptureSheet: View {
     let voice: Bool
     @AppStorage("reviewAll") private var reviewAll = false
     @AppStorage("endOnPause") private var endOnPause = true
-    @State private var lastSpeech = Date.distantPast
     @State private var silence: Task<Void, Never>?
     @StateObject private var recorder = VoiceRecorder()
     @State private var text = ""
@@ -109,16 +108,13 @@ struct CaptureSheet: View {
             }
             .onChange(of: recorder.transcript) { _, value in
                 guard listening && !value.isEmpty else { return }
-                text = prefix + value; lastSpeech = Date()
+                text = prefix + value
                 watchPause()
             }
             .onChange(of: recorder.isRecording) { _, active in
                 if !active && listening && !finishing { finishVoice() }
             }
-            .onChange(of: recorder.level) { _, level in
-                if level >= 0.37 && recorder.isRecording { lastSpeech = Date() }
-            }
-            .onDisappear { silence?.cancel(); task?.cancel(); recorder.cancel() }
+            .onDisappear { silence?.cancel(); silence = nil; task?.cancel(); recorder.cancel() }
     }
     @ViewBuilder private var manualButtons: some View {
         ForEach(EntryKind.allCases, id: \.self) { kind in
@@ -148,24 +144,35 @@ struct CaptureSheet: View {
         }.frame(maxWidth: 300).frame(height: 56)
     }
     private func watchPause() {
-        guard endOnPause && !finishing else { return }
-        silence?.cancel()
+        guard endOnPause && !finishing && silence == nil else { return }
+        let automatic = endOnPause
+        let initialTranscript = recorder.transcript
+        let initialLevel = recorder.level
         silence = Task { @MainActor in
+            let clock = ContinuousClock()
+            let start = clock.now
+            var timer = WidgetPauseTimer(automatic: automatic)
+            _ = timer.shouldFinish(elapsed: .zero, transcript: initialTranscript, level: initialLevel)
             while !Task.isCancelled && recorder.isRecording && !finishing {
-                let remaining = 4 - Date().timeIntervalSince(lastSpeech)
-                if remaining <= 0 { finishVoice(); return }
-                do { try await Task.sleep(for: .seconds(min(4, remaining))) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                guard !Task.isCancelled && recorder.isRecording && !finishing else { return }
+                if timer.shouldFinish(elapsed: start.duration(to: clock.now), transcript: recorder.transcript, level: recorder.level) {
+                    finishVoice()
+                    return
+                }
             }
+            if !Task.isCancelled { silence = nil }
         }
     }
     private func startVoice() {
+        silence?.cancel(); silence = nil
         voiceUsesAI = ai.isConfigured
         typing = false; message = nil; prefix = cleaned.isEmpty ? "" : cleaned + "\n"; listening = true
         task = Task { await recorder.start() }
     }
     private func finishVoice() {
         guard !finishing else { return }
-        silence?.cancel(); finishing = true
+        silence?.cancel(); silence = nil; finishing = true
         task = Task { @MainActor in
             let final = await recorder.finish()
             guard !Task.isCancelled else { return }
@@ -200,7 +207,7 @@ struct CaptureSheet: View {
         }
     }
     private func close() {
-        silence?.cancel(); task?.cancel(); listening = false
+        silence?.cancel(); silence = nil; task?.cancel(); listening = false
         if !recorder.transcript.isEmpty && recorder.isRecording { text = prefix + recorder.transcript }
         recorder.cancel()
         if store.updateDraft(text) { dismiss() } else { message = "无法保存草稿，请复制原文备份。" }

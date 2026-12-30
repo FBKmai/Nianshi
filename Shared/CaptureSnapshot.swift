@@ -1,4 +1,145 @@
+import AppIntents
 import Foundation
+
+nonisolated enum WidgetFeedTab: String, Codable, CaseIterable, AppEnum, Sendable {
+    case todo, idea
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "列表分类"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .todo: "待办",
+        .idea: "灵感"
+    ]
+
+    var label: String { self == .todo ? "待办" : "灵感" }
+}
+
+nonisolated struct WidgetFeedItem: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let kind: WidgetFeedTab
+    let title: String
+    let notePreview: String
+    let due: Date?
+    let hasTime: Bool
+    let pinned: Bool
+    let favorite: Bool
+    let priority: Int
+    let subtaskDone: Int
+    let subtaskTotal: Int
+    let hasCalendar: Bool
+    let tags: [String]
+
+    init(id: UUID, kind: WidgetFeedTab, title: String, notePreview: String = "",
+         due: Date? = nil, hasTime: Bool = false, pinned: Bool = false, favorite: Bool = false,
+         priority: Int = 0, subtaskDone: Int = 0, subtaskTotal: Int = 0,
+         hasCalendar: Bool = false, tags: [String] = []) {
+        self.id = id
+        self.kind = kind
+        self.title = CaptureSnapshot.sanitize(title, maxChars: 48, maxBytes: 256)
+        self.notePreview = kind == .idea ? CaptureSnapshot.sanitize(notePreview, maxChars: 40, maxBytes: 256) : ""
+        self.due = due
+        self.hasTime = due != nil && hasTime
+        self.pinned = pinned
+        self.favorite = favorite
+        self.priority = min(2, max(0, priority))
+        let total = min(99, max(0, subtaskTotal))
+        self.subtaskTotal = total
+        self.subtaskDone = min(total, max(0, subtaskDone))
+        self.hasCalendar = hasCalendar
+        self.tags = Array(tags.prefix(16).compactMap { tag -> String? in
+            let cleaned = CaptureSnapshot.sanitize(tag, maxChars: 16, maxBytes: 64)
+            return cleaned.isEmpty ? nil : cleaned
+        }.prefix(2))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, title, notePreview, due, hasTime, pinned, favorite, priority, subtaskDone, subtaskTotal, hasCalendar, tags
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(UUID.self, forKey: .id),
+            kind: try values.decode(WidgetFeedTab.self, forKey: .kind),
+            title: try values.decode(String.self, forKey: .title),
+            notePreview: try values.decodeIfPresent(String.self, forKey: .notePreview) ?? "",
+            due: try values.decodeIfPresent(Date.self, forKey: .due),
+            hasTime: try values.decodeIfPresent(Bool.self, forKey: .hasTime) ?? false,
+            pinned: try values.decodeIfPresent(Bool.self, forKey: .pinned) ?? false,
+            favorite: try values.decodeIfPresent(Bool.self, forKey: .favorite) ?? false,
+            priority: try values.decodeIfPresent(Int.self, forKey: .priority) ?? 0,
+            subtaskDone: try values.decodeIfPresent(Int.self, forKey: .subtaskDone) ?? 0,
+            subtaskTotal: try values.decodeIfPresent(Int.self, forKey: .subtaskTotal) ?? 0,
+            hasCalendar: try values.decodeIfPresent(Bool.self, forKey: .hasCalendar) ?? false,
+            tags: try values.decodeIfPresent([String].self, forKey: .tags) ?? []
+        )
+    }
+}
+
+nonisolated struct WidgetFeed: Codable, Equatable, Sendable {
+    let tasks: [WidgetFeedItem]
+    let ideas: [WidgetFeedItem]
+    let openTaskCount: Int
+    let overdueTaskCount: Int
+    let openIdeaCount: Int
+    let doneTodayCount: Int
+    let totalTodayCount: Int
+    let hidden: Bool
+    let updatedAt: Date
+
+    init(tasks: [WidgetFeedItem], ideas: [WidgetFeedItem],
+         openTaskCount: Int, overdueTaskCount: Int, openIdeaCount: Int,
+         doneTodayCount: Int, totalTodayCount: Int,
+         hidden: Bool, updatedAt: Date = .now) {
+        self.hidden = hidden
+        if hidden {
+            self.tasks = []
+            self.ideas = []
+        } else {
+            self.tasks = Array(tasks.filter { !$0.title.isEmpty }.prefix(6))
+            self.ideas = Array(ideas.filter { !$0.title.isEmpty }.prefix(6))
+        }
+        self.openTaskCount = min(999, max(0, openTaskCount))
+        self.overdueTaskCount = min(999, max(0, overdueTaskCount))
+        self.openIdeaCount = min(999, max(0, openIdeaCount))
+        self.doneTodayCount = min(999, max(0, doneTodayCount))
+        self.totalTodayCount = min(999, max(0, totalTodayCount))
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case tasks, ideas, openTaskCount, overdueTaskCount, openIdeaCount, doneTodayCount, totalTodayCount, hidden, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            tasks: try values.decodeIfPresent([WidgetFeedItem].self, forKey: .tasks) ?? [],
+            ideas: try values.decodeIfPresent([WidgetFeedItem].self, forKey: .ideas) ?? [],
+            openTaskCount: try values.decode(Int.self, forKey: .openTaskCount),
+            overdueTaskCount: try values.decode(Int.self, forKey: .overdueTaskCount),
+            openIdeaCount: try values.decode(Int.self, forKey: .openIdeaCount),
+            doneTodayCount: try values.decode(Int.self, forKey: .doneTodayCount),
+            totalTodayCount: try values.decode(Int.self, forKey: .totalTodayCount),
+            hidden: try values.decode(Bool.self, forKey: .hidden),
+            updatedAt: try values.decode(Date.self, forKey: .updatedAt)
+        )
+    }
+
+    func hasSameContent(as other: Self) -> Bool {
+        tasks == other.tasks
+            && ideas == other.ideas
+            && openTaskCount == other.openTaskCount
+            && overdueTaskCount == other.overdueTaskCount
+            && openIdeaCount == other.openIdeaCount
+            && doneTodayCount == other.doneTodayCount
+            && totalTodayCount == other.totalTodayCount
+            && hidden == other.hidden
+    }
+
+    static let empty = Self(tasks: [], ideas: [], openTaskCount: 0, overdueTaskCount: 0,
+                            openIdeaCount: 0, doneTodayCount: 0, totalTodayCount: 0,
+                            hidden: false, updatedAt: .distantPast)
+}
 
 /// Only pass a display-safe result or review headline as `title`. Never pass the draft,
 /// transcript, notes, errors, provider settings or credentials (even as a fallback).
@@ -49,15 +190,19 @@ nonisolated struct CaptureSnapshot: Codable, Equatable, Sendable {
                   failure: failure)
     }
 
-    private static func headline(_ title: String) -> String {
-        guard title.utf8.count <= 4096 else { return "" }
-        let line = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    static func sanitize(_ text: String, maxChars: Int, maxBytes: Int) -> String {
+        guard text.utf8.count <= 4096 else { return "" }
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         // Reject likely credentials BEFORE truncation, so not even a key prefix is shared.
         let credential = #"(?i)(?<![a-z0-9])sk-|AIza[\w-]+|bearer |api[ _-]?key|密钥|(?:token|password|secret)\s*[:=：]|[a-z0-9_-]{24,}"#
         guard line.range(of: credential, options: .regularExpression) == nil else { return "" }
-        let summary = String(line.prefix(32)).trimmingCharacters(in: .whitespaces)
+        let summary = String(line.prefix(maxChars)).trimmingCharacters(in: .whitespaces)
         // A single grapheme cluster can contain arbitrarily many combining marks.
-        return summary.utf8.count <= 256 ? summary : ""
+        return summary.utf8.count <= maxBytes ? summary : ""
+    }
+
+    private static func headline(_ title: String) -> String {
+        sanitize(title, maxChars: 32, maxBytes: 256)
     }
 
     static let empty = Self(phase: .idle, date: .distantPast)
@@ -103,15 +248,37 @@ nonisolated enum CaptureSnapshotStore {
     }
 
     // Read a small, typed file from the group. Never treat group data as a command.
-    private static func load<T: Decodable>(_ type: T.Type, from url: URL?) -> T? {
+    private static func load<T: Decodable>(_ type: T.Type, from url: URL?, maxBytes: Int = 4096) -> T? {
         guard let url, let file = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? file.close() }
-        guard let data = try? file.read(upToCount: 4097), data.count <= 4096 else { return nil }
+        guard let data = try? file.read(upToCount: maxBytes + 1), data.count <= maxBytes else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
 
     private static func auxiliary(_ name: String, in container: URL?) -> URL? {
         container.map { fileURL(in: $0).deletingLastPathComponent().appending(path: name) }
+    }
+
+    enum TabScope: String, Codable, Sendable { case direct, configurable }
+
+    private struct StoredTab: Codable { let tab: WidgetFeedTab }
+
+    static func feed(in container: URL? = sharedContainer) -> WidgetFeed {
+        load(WidgetFeed.self, from: auxiliary("widget-feed-v1.json", in: container), maxBytes: 16384) ?? .empty
+    }
+
+    @discardableResult
+    static func saveFeed(_ feed: WidgetFeed, in container: URL? = sharedContainer) -> Bool {
+        save(feed, to: auxiliary("widget-feed-v1.json", in: container))
+    }
+
+    static func widgetTab(for scope: TabScope, in container: URL? = sharedContainer) -> WidgetFeedTab {
+        load(StoredTab.self, from: auxiliary("widget-tab-\(scope.rawValue)-v1.json", in: container))?.tab ?? .todo
+    }
+
+    @discardableResult
+    static func saveWidgetTab(_ tab: WidgetFeedTab, for scope: TabScope, in container: URL? = sharedContainer) -> Bool {
+        save(StoredTab(tab: tab), to: auxiliary("widget-tab-\(scope.rawValue)-v1.json", in: container))
     }
 
     static func appearance(in container: URL? = sharedContainer) -> CaptureAppearance {

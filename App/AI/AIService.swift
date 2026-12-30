@@ -37,7 +37,7 @@ final class AIService: ObservableObject {
 
     var currentModel: String { configuration.activeProvider?.defaultModel ?? "" }
 
-    func parse(_ text: String, now: Date) async throws -> [Proposal] {
+    func parse(_ text: String, now: Date, timeout: TimeInterval? = nil) async throws -> [Proposal] {
         let text = text.aiTrimmed
         guard !text.isEmpty else { throw AIError.emptyText }
         let provider = try activeProvider()
@@ -47,7 +47,7 @@ final class AIService: ObservableObject {
         let zone = timeZone()
         let output = try await generateWithBackup(
             text, instructions: AIProposalDecoder.instructions(now: now, timeZone: zone),
-            via: connection, revision: revision)
+            via: connection, revision: revision, timeout: timeout)
         return try AIProposalDecoder.decode(output, timeZone: zone)
     }
 
@@ -163,11 +163,11 @@ final class AIService: ObservableObject {
     }
 
     private func generateWithBackup(_ input: String, instructions: String, via connection: AIConnection,
-                                    revision: UUID?) async throws -> String {
+                                    revision: UUID?, timeout: TimeInterval? = nil) async throws -> String {
         let provider = connection.provider
         let output: String
         do {
-            output = try await client.generate(input, instructions: instructions, via: connection)
+            output = try await client.generate(input, instructions: instructions, via: connection, timeout: timeout)
         } catch let error as AIError where error.allowsBackupModel {
             guard let model = provider.backupModel, !model.isEmpty, model != provider.defaultModel else { throw error }
             // Do not replay after settings changed or the caller cancelled; reuse the exact origin and credential.
@@ -176,7 +176,7 @@ final class AIService: ObservableObject {
             backup.defaultModel = model
             let sameEndpoint = AIConnection(provider: backup, endpoint: connection.endpoint,
                                             credential: connection.credential)
-            output = try await client.generate(input, instructions: instructions, via: sameEndpoint)
+            output = try await client.generate(input, instructions: instructions, via: sameEndpoint, timeout: timeout)
         }
         try validateSnapshot(provider.id, revision: revision)
         return output

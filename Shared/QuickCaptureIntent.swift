@@ -14,6 +14,45 @@ nonisolated enum QuickCaptureRoute: String, AppEnum {
     var url: URL { URL(string: "nianshi://\(rawValue)")! }
 }
 
+nonisolated enum WidgetDeepLink {
+    enum Target: Equatable, Sendable {
+        case record(UUID)
+        case page(WidgetFeedTab)
+    }
+
+    static func record(_ id: UUID) -> URL {
+        URL(string: "nianshi://record/\(id.uuidString)")!
+    }
+
+    static func page(_ tab: WidgetFeedTab) -> URL {
+        URL(string: "nianshi://page/\(tab == .todo ? "tasks" : "ideas")")!
+    }
+
+    static func parse(_ url: URL) -> Target? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "nianshi",
+              parts.user == nil, parts.password == nil,
+              parts.port == nil, parts.percentEncodedQuery == nil, parts.percentEncodedFragment == nil,
+              let host = parts.host?.lowercased() else { return nil }
+        let path = parts.percentEncodedPath
+        switch host {
+        case "record":
+            guard path.hasPrefix("/") else { return nil }
+            let rawID = String(path.dropFirst())
+            guard !rawID.contains("/"), let id = UUID(uuidString: rawID) else { return nil }
+            return .record(id)
+        case "page":
+            switch path {
+            case "/tasks": return .page(.todo)
+            case "/ideas": return .page(.idea)
+            default: return nil
+            }
+        default:
+            return nil
+        }
+    }
+}
+
 /// The foreground App Intent and the app's scene share this in-process inbox.
 /// The notification is only a wake-up signal; drain once to handle cold and warm launches alike.
 @MainActor
@@ -27,6 +66,14 @@ final class QuickCaptureInbox {
     func receive(_ url: URL) {
         if url.absoluteString == WidgetVoiceRoute.url.absoluteString {
             pendingURL = WidgetVoiceRoute.url
+            center.post(name: Self.didReceive, object: nil)
+            return
+        }
+        if let target = WidgetDeepLink.parse(url) {
+            pendingURL = switch target {
+            case .record(let id): WidgetDeepLink.record(id)
+            case .page(let tab): WidgetDeepLink.page(tab)
+            }
             center.post(name: Self.didReceive, object: nil)
             return
         }

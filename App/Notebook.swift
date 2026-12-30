@@ -32,12 +32,16 @@ import SwiftData
     var snapshotSink: ((CaptureSnapshot) -> Bool)?
     var hideWidgetTitle = false
     var lastSnapshot: CaptureSnapshot?
+    var widgetFeedSink: ((WidgetFeed) -> Bool)? { didSet { usesDefaultWidgetFeedSink = false } }
+    var lastWidgetFeed: WidgetFeed?
+    var usesDefaultWidgetFeedSink = false
     private var working: Set<UUID> = []
     private var dirty: Set<UUID> = []
     private var context: ModelContext { container.mainContext }
     private let saveChanges: (ModelContext) throws -> Void
 
     init(preview: Bool = false, sample: Bool = false, databaseURL: URL? = nil,
+         ai: AIService? = nil,
          saveChanges: @escaping (ModelContext) throws -> Void = { try $0.save() }) throws {
         self.saveChanges = saveChanges
         // App Groups must not move the existing SwiftData store out of the
@@ -46,11 +50,15 @@ import SwiftData
             ?? ModelConfiguration(isStoredInMemoryOnly: preview, groupContainer: .none)
         let db = try ModelContainer(for: Record.self, Scratchpad.self, VoiceMemo.self, configurations: config)
         container = db
-        #if DEBUG
-        ai = preview ? (ScenarioTransport.makeService() ?? AIService()) : AIService()
-        #else
-        ai = AIService()
-        #endif
+        if let ai {
+            self.ai = ai
+        } else {
+            #if DEBUG
+            self.ai = preview ? (ScenarioTransport.makeService() ?? AIService()) : AIService()
+            #else
+            self.ai = AIService()
+            #endif
+        }
         let context = db.mainContext
         context.autosaveEnabled = false
         if let existing = try context.fetch(FetchDescriptor<Scratchpad>()).first {
@@ -108,6 +116,8 @@ import SwiftData
         if !preview && databaseURL == nil {
             hideWidgetTitle = UserDefaults.standard.bool(forKey: "hideWidgetTitle")
             snapshotSink = Self.writeVoiceSnapshot
+            widgetFeedSink = { Self.writeWidgetFeed($0) }
+            usesDefaultWidgetFeedSink = true
         }
     }
 
@@ -153,7 +163,7 @@ import SwiftData
         guard persist() else { return false }
         if let voiceMemo { voiceMemos.removeAll { $0 === voiceMemo } }
         records.insert(contentsOf: additions, at: 0)
-        if voiceMemo != nil { publishVoiceSnapshot() }
+        publishWidgetChanges(snapshot: voiceMemo != nil)
         if allowUndo { undoIDs = additions.map(\.id) }
         additions.filter(\.shouldLink).forEach { sync($0) }
         return true
@@ -162,9 +172,21 @@ import SwiftData
     func undoBatch() {
         let items = visible.filter { undoIDs.contains($0.id) }
         guard let first = items.first else { clearUndo(); return }
-        if draft.text.isEmpty { draft.text = first.original; draft.reference = first.sourceDate ?? first.created }
-        items.forEach { $0.deletedAt = Date(); $0.pendingSync = $0.calendarID != nil || working.contains($0.id) }
-        if persist() { clearUndo(); publishVoiceSnapshot(); items.filter(\.pendingSync).forEach { sync($0) } }
+        // Keep widget voice transcripts isolated from the in-app Scratchpad.
+        if !items.contains(where: { $0.widgetBatch != nil }), draft.text.isEmpty {
+            draft.text = first.original
+            draft.reference = first.sourceDate ?? first.created
+        }
+        let now = Date()
+        for item in items {
+            item.deletedAt = now
+            prepareCalendarSync(item)
+        }
+        if persist() {
+            clearUndo()
+            publishWidgetChanges(snapshot: true)
+            items.filter(\.pendingSync).forEach { sync($0) }
+        }
     }
     func clearUndo() { undoIDs = [] }
 
@@ -175,7 +197,7 @@ import SwiftData
     func archive(_ item: Record) { item.archivedAt = item.archivedAt == nil ? Date() : nil; commit(item) }
     func convert(_ item: Record) {
         item.rawKind = (item.kind == .idea ? EntryKind.task : EntryKind.idea).rawValue
-        if persist(), item.widgetBatch != nil { publishVoiceSnapshot() }
+        if persist() { publishWidgetChanges(snapshot: item.widgetBatch != nil) }
     }
     func postpone(_ item: Record, days: Int) {
         var draft = item.proposal
@@ -200,7 +222,7 @@ import SwiftData
         }
         // Publish and schedule system calendar work only after the whole batch saves.
         guard persist() else { return false }
-        if items.contains(where: { $0.widgetBatch != nil }) { publishVoiceSnapshot() }
+        publishWidgetChanges(snapshot: items.contains(where: { $0.widgetBatch != nil }))
         items.filter(\.pendingSync).forEach { sync($0) }
         return true
     }
@@ -208,17 +230,18 @@ import SwiftData
     func purge(_ item: Record) {
         guard item.deletedAt != nil, !item.pendingSync, !working.contains(item.id), item.calendarID == nil else { return }
         let keep = records.filter { $0 !== item }; context.delete(item)
-        if persist() { records = keep }
+        if persist() { records = keep; publishWidgetFeed() }
     }
     private func prepareCalendarSync(_ item: Record) {
         item.pendingSync = item.shouldLink || item.calendarID != nil || working.contains(item.id)
         if !item.pendingSync { item.syncError = nil }
     }
-    func commit(_ item: Record) {
+    @discardableResult func commit(_ item: Record) -> Bool {
         prepareCalendarSync(item)
-        guard persist() else { return }
-        if item.widgetBatch != nil { publishVoiceSnapshot() }
+        guard persist() else { return false }
+        publishWidgetChanges(snapshot: item.widgetBatch != nil)
         if item.pendingSync { sync(item) }
+        return true
     }
     func retryPending() {
         guard calendar.isEnabled else { return }
@@ -227,7 +250,7 @@ import SwiftData
     func forgetLink(_ item: Record) {
         guard !working.contains(item.id) else { return }
         item.wantsCalendar = false; item.calendarID = nil; item.syncError = nil; item.pendingSync = false
-        persist()
+        if persist() { publishWidgetFeed() }
     }
 
     // Serialize writes per record. Edits arriving during a permission prompt or an
@@ -254,6 +277,7 @@ import SwiftData
                     item.syncError = nil; item.pendingSync = dirty.contains(key)
                 } catch { item.syncError = error.localizedDescription; item.pendingSync = true }
                 guard persist() else { return }
+                publishWidgetFeed()
             } while dirty.contains(key)
         }
     }

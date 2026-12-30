@@ -92,36 +92,40 @@ struct Home: View {
     @State private var order: Order = .deadline
     @State private var date = Date()
     @State private var pendingRoute: URL?
-    @State private var clock = Date()
+    @State private var clock = MinuteClock()
+    @State private var dayBoundary = 0
     @State private var lockDetailLayout: Bool?
-    private var hero: Record? {
-        var future: (date: Date, item: Record)?
-        var late: (date: Date, item: Record)?
-        for item in store.visible where !item.isDone {
-            guard let date = item.deadline else { continue }
-            if date > clock {
-                if date < (future?.date ?? .distantFuture) { future = (date, item) }
-            } else if date < (late?.date ?? .distantFuture) { late = (date, item) }
-        }
-        return future?.item ?? late?.item
-    }
+    @State private var skipNextPageReset = false
     private var filtered: [Record] {
-        store.visible.filter { record in
+        let calendar = Calendar.current
+        let dayInterval: DateInterval? = page == .calendar ? calendar.dateInterval(of: .day, for: date) : nil
+        let matches = store.visible.filter { record in
             if search && !query.isEmpty { return record.matches(query) }
             switch page {
             case .today: return record.kind == .task || record.due != nil
             case .tasks: return record.kind == .task
             case .ideas: return record.kind == .idea
-            case .calendar: return record.due.map { Calendar.current.isDate($0, inSameDayAs: date) } ?? false
+            case .calendar:
+                guard let due = record.due else { return false }
+                if let dayInterval { return due >= dayInterval.start && due < dayInterval.end }
+                return calendar.isDate(due, inSameDayAs: date)
             }
-        }.map { ($0, order == .deadline ? $0.deadline ?? .distantFuture : .distantFuture) }
-            .sorted { left, right in
+        }
+        if order == .deadline {
+            return matches.map { record in
+                (record, record.due.map { Deadline.at($0, timed: record.hasTime, calendar: calendar) } ?? .distantFuture)
+            }.sorted { left, right in
                 let (a, b) = (left.0, right.0)
                 if a.pinned != b.pinned { return a.pinned }
-                if order == .priority && a.priority != b.priority { return a.priority > b.priority }
                 if left.1 != right.1 { return left.1 < right.1 }
-                return order == .oldest ? a.created < b.created : a.created > b.created
+                return a.created > b.created
             }.map { $0.0 }
+        }
+        return matches.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            if order == .priority && a.priority != b.priority { return a.priority > b.priority }
+            return order == .oldest ? a.created < b.created : a.created > b.created
+        }
     }
     private var showsClosed: Bool { showCompleted || (search && !query.isEmpty) }
     private var current: Record? { store.visible.first { $0.id == selection } }
@@ -150,7 +154,7 @@ struct Home: View {
                 .sheet(isPresented: Binding(get: { !wide && ideaSelection == nil && current != nil && panel == nil }, set: { if !$0 && !wide { selection = nil } })) {
                     if let current {
                         NavigationStack {
-                            RecordDetail(record: current, presentation: { lockDetailLayout = $0 ? false : nil }) { selection = nil }.navigationBarTitleDisplayMode(.inline)
+                            RecordDetail(record: current, presentation: { lockDetailLayout = $0 ? false : nil }) { selection = nil }.id(current.id).navigationBarTitleDisplayMode(.inline)
                                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { selection = nil } } }
                         }
                     }
@@ -167,22 +171,59 @@ struct Home: View {
                        link: page == .calendar && store.calendar.isEnabled)
             }
         }
+        .environment(clock)
         .onChange(of: date) { _, _ in selection = nil }
         .onChange(of: page) { _, _ in
+            if skipNextPageReset { skipNextPageReset = false; return }
             selection = nil; endIdeaSelection(); search = false; query = ""; showCompleted = false
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clock = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clock.refresh(); dayBoundary &+= 1 }
         .onReceive(NotificationCenter.default.publisher(for: QuickCaptureInbox.didReceive)) { _ in drain() }
-        .onChange(of: phase) { _, state in if state == .active { drain(); clock = Date(); store.retryPending(); store.refreshWidgetAccess() } }
+        .onChange(of: phase) { _, state in if state == .active { drain(); clock.refresh(); store.retryPending(); store.refreshWidgetAccess() } }
         .onChange(of: lockDetailLayout) { _, lock in if lock == nil { drain() } }
         .onChange(of: selection) { _, id in if id == nil { drain() } }
         .onAppear { drain(); store.retryPending() }
-        .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { clock = $0 }
+        .task(id: phase != .background) {
+            guard phase != .background else { return }
+            while !Task.isCancelled {
+                let current = Date()
+                let mod = current.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60)
+                let elapsed = mod < 0 ? mod + 60 : mod
+                let wait = max(1, 60 - elapsed + 0.05)
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                clock.refresh()
+            }
+        }
         .alert("本地存储", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("好") { store.error = nil }
         } message: { Text(store.error ?? "") }
     }
     private func accept(_ url: URL) {
+        if let deepLink = WidgetDeepLink.parse(url) {
+            if panel != nil || lockDetailLayout != nil || phase != .active { pendingRoute = url; return }
+            pendingRoute = nil
+            endIdeaSelection()
+            search = false
+            query = ""
+            switch deepLink {
+            case .page(let tab):
+                selection = nil
+                showCompleted = false
+                page = tab == .todo ? .tasks : .ideas
+            case .record(let id):
+                guard let record = store.visible.first(where: { $0.id == id }) else { return }
+                let targetPage: Page = record.kind == .idea ? .ideas : .tasks
+                if page != targetPage {
+                    skipNextPageReset = true
+                    showCompleted = record.isDone
+                    page = targetPage
+                } else if record.isDone {
+                    showCompleted = true
+                }
+                selection = record.id
+            }
+            return
+        }
         let widget = url == WidgetVoiceRoute.url
         guard widget || (url.scheme == "nianshi" && ["text", "voice"].contains(url.host ?? "")) else { return }
         if panel == .widgetVoice || (!widget && (panel == .voice || panel == .quick)) { return }
@@ -207,11 +248,9 @@ struct Home: View {
                                 .focused($searchFocused).onSubmit { searchFocused = false }.surface(14)
                                 .accessibilityIdentifier("searchQuery")
                         } else if page == .today && !wide {
-                            let upcoming = hero
-                            Button { if let upcoming { selection = upcoming.id } else { panel = .quick } } label: { Hero(record: upcoming) }
-                                .buttonStyle(.plain).accessibilityIdentifier("hero")
+                            TodayHeroButton(records: store.visible, open: { selection = $0 }, quickCapture: { panel = .quick })
                         } else if page == .calendar {
-                            MonthGrid(date: $date, entries: store.visible)
+                            MonthGrid(date: $date, entries: store.visible).id(dayBoundary)
                         }
                         // A single visible batch scope: the voice inbox is independent
                         // of the idea list, including when searching all record types.
@@ -256,8 +295,7 @@ struct Home: View {
     private var header: some View {
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(clock.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                HeaderDate()
                 Text(search ? "搜索" : page.title).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
             }.accessibilityIdentifier("pageTitle")
             Spacer(minLength: 0)
@@ -388,6 +426,49 @@ struct Home: View {
             }.foregroundStyle(page == target ? Color.accentColor : Color.secondary)
                 .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
         }.accessibilityIdentifier("tab-" + target.rawValue).accessibilityAddTraits(page == target ? .isSelected : [])
+    }
+}
+
+private struct HeaderDate: View {
+    private static let zhCN = Locale(identifier: "zh_CN")
+    @Environment(MinuteClock.self) private var clock: MinuteClock?
+
+    var body: some View {
+        Text((clock?.now ?? .now).formatted(.dateTime.month().day().weekday(.wide).locale(Self.zhCN)))
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+    }
+}
+
+private struct TodayHeroButton: View {
+    let records: [Record]
+    let open: (UUID) -> Void
+    let quickCapture: () -> Void
+    @Environment(MinuteClock.self) private var clock: MinuteClock?
+
+    private var upcoming: Record? {
+        let now = clock?.now ?? .now
+        let calendar = Calendar.current
+        var future: (date: Date, item: Record)?
+        var late: (date: Date, item: Record)?
+        for item in records where !item.isDone {
+            guard let due = item.due else { continue }
+            let deadline = Deadline.at(due, timed: item.hasTime, calendar: calendar)
+            if deadline > now {
+                if deadline < (future?.date ?? .distantFuture) { future = (deadline, item) }
+            } else if deadline < (late?.date ?? .distantFuture) {
+                late = (deadline, item)
+            }
+        }
+        return future?.item ?? late?.item
+    }
+
+    var body: some View {
+        let target = upcoming
+        Button {
+            if let target { open(target.id) } else { quickCapture() }
+        } label: {
+            Hero(record: target)
+        }.buttonStyle(.plain).accessibilityIdentifier("hero")
     }
 }
 

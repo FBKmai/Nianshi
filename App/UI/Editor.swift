@@ -164,11 +164,10 @@ struct Editor: View {
     func save() {
         if let item {
             item.apply(edit.prepared, link: edit.link, checks: edit.savedChecks)
-            store.commit(item)
-            if store.error != nil { failed = true; return }
+            guard store.commit(item) else { store.error = nil; failed = true; return }
         } else {
             guard store.insert([edit.prepared], source: source, links: [edit.link], clearDraft: !source.isEmpty,
-                               checks: [edit.savedChecks]) else { failed = true; return }
+                               checks: [edit.savedChecks]) else { store.error = nil; failed = true; return }
         }
         dismiss()
     }

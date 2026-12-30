@@ -1,4 +1,13 @@
+import Observation
 import SwiftUI
+
+@MainActor @Observable final class MinuteClock {
+    private(set) var now: Date = .now
+
+    func refresh(_ date: Date = .now) {
+        now = date
+    }
+}
 
 enum Ink {
     static let blue = Color(red: 0.18, green: 0.37, blue: 0.91)
@@ -21,7 +30,7 @@ extension View {
 }
 
 /// Scalable artwork clipped to the countdown, independent of device coordinates.
-struct BlueHour: View {
+struct BlueHour: View, Equatable {
     var late = false
     var body: some View {
         Canvas { ctx, size in
@@ -55,33 +64,87 @@ struct BlueHour: View {
     }
 }
 
+private struct HeroBackdrop: View, Equatable {
+    let late: Bool
+    let dim: Bool
+
+    var body: some View {
+        BlueHour(late: late)
+            .overlay(.black.opacity(dim ? 0.32 : 0))
+    }
+}
+
+private struct CountdownSchedule: TimelineSchedule {
+    let deadline: Date
+    let timed: Bool
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> Entries {
+        Entries(current: startDate, deadline: deadline, timed: timed, lowFrequency: mode == .lowFrequency)
+    }
+
+    struct Entries: Sequence, IteratorProtocol {
+        var current: Date
+        let deadline: Date
+        let timed: Bool
+        let lowFrequency: Bool
+
+        mutating func next() -> Date? {
+            let date = current
+            let delta = deadline.timeIntervalSince(date)
+            let step: TimeInterval
+            if lowFrequency {
+                step = 60
+            } else if timed && delta > 0 && delta < 86400 {
+                step = delta < 1 ? max(0.05, delta + 0.01) : 1
+            } else if timed && delta >= 86400 {
+                let toDay = delta - 86400
+                step = toDay < 60 ? max(1, toDay + 0.05) : 60
+            } else if !timed && delta > 0 && delta < 60 {
+                step = max(1, delta + 0.05)
+            } else {
+                step = 60
+            }
+            current = date.addingTimeInterval(step)
+            return date
+        }
+    }
+}
+
 struct Hero: View {
     let record: Record?
     var inDetail = false
     @Environment(\.dynamicTypeSize) var typeSize
+
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { time in
-            let late = (record?.deadline ?? .distantFuture) <= time.date
-            VStack(alignment: .leading, spacing: 10) {
-                if let record, let due = record.due {
+        if let record, let due = record.due {
+            let deadline = Deadline.at(due, timed: record.hasTime)
+            TimelineView(CountdownSchedule(deadline: deadline, timed: record.hasTime)) { time in
+                let late = deadline <= time.date
+                card(late: late) {
                     Label(late ? "已过截止时间" : (inDetail ? "距截止还有" : "最近截止"), systemImage: "hourglass").font(.subheadline.bold())
                     Text(Deadline.remaining(due, timed: record.hasTime, now: time.date))
                         .font(.system(.largeTitle, design: .rounded, weight: .semibold)).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                     Text(record.title).font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text(Deadline.label(due, timed: record.hasTime)).font(.subheadline).foregroundStyle(.white.opacity(0.9))
-                } else {
-                    Label("念时", systemImage: "sparkles").font(.subheadline.weight(.medium))
-                    Text("此刻，想到什么？").font(.title2.bold())
-                    Text("说一句话，记下待办或灵感。") .font(.subheadline)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, typeSize.isAccessibilitySize ? 0 : 44).padding(21)
-                .foregroundStyle(.white).background {
-                    BlueHour(late: late).overlay(.black.opacity(typeSize.isAccessibilitySize ? 0.32 : 0))
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            }
+        } else {
+            card(late: false) {
+                Label("念时", systemImage: "sparkles").font(.subheadline.weight(.medium))
+                Text("此刻，想到什么？").font(.title2.bold())
+                Text("说一句话，记下待办或灵感。").font(.subheadline)
+            }
         }
+    }
+
+    private func card<Content: View>(late: Bool, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, typeSize.isAccessibilitySize ? 0 : 44).padding(21)
+            .foregroundStyle(.white)
+            .background { HeroBackdrop(late: late, dim: typeSize.isAccessibilitySize).equatable() }
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }
 
@@ -91,6 +154,7 @@ struct RecordRow: View {
     let item: Record
     var active: Bool = false
     var batch: Batch? = nil
+    var now: Date? = nil
     let select: () -> Void
     @EnvironmentObject var store: Notebook
     var body: some View {
@@ -159,13 +223,7 @@ struct RecordRow: View {
                 Text(item.note).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let due = item.due {
-                TimelineView(.periodic(from: .now, by: 60)) { tick in
-                    let late = !item.isDone && (item.deadline ?? .distantFuture) <= tick.date
-                    let caption = (late ? "已逾期 · " : "") + Deadline.label(due, timed: item.hasTime)
-                    Label(caption, systemImage: item.calendarID != nil ? "calendar.badge.checkmark" : "clock")
-                        .font(.subheadline).foregroundStyle(late ? Color.red : Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                DueCaption(due: due, hasTime: item.hasTime, isDone: item.isDone, hasCalendar: item.calendarID != nil, now: now)
             }
             if !item.tags.isEmpty || !item.subtasks.isEmpty {
                 Text(([item.subtasks.isEmpty ? "" : "☑ \(item.checked.count)/\(item.subtasks.count)"] + item.tags.map { "#" + $0 }).filter { !$0.isEmpty }.joined(separator: "  "))
@@ -174,6 +232,23 @@ struct RecordRow: View {
             if item.syncError != nil { Label("日历待处理", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
         }.padding(.vertical, 10).padding(.trailing, 10).padding(.leading, 3)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }
+    private struct DueCaption: View {
+        let due: Date
+        let hasTime: Bool
+        let isDone: Bool
+        let hasCalendar: Bool
+        let now: Date?
+        @Environment(MinuteClock.self) private var clock: MinuteClock?
+
+        var body: some View {
+            let reference = now ?? clock?.now ?? .now
+            let late = !isDone && Deadline.at(due, timed: hasTime) <= reference
+            let caption = (late ? "已逾期 · " : "") + Deadline.label(due, timed: hasTime)
+            Label(caption, systemImage: hasCalendar ? "calendar.badge.checkmark" : "clock")
+                .font(.subheadline).foregroundStyle(late ? Color.red : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
     private struct RowSurface: ViewModifier {
         let active: Bool

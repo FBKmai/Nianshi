@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import XCTest
 @testable import Nianshi
 
@@ -524,6 +525,49 @@ final class AITests: XCTestCase {
     }
 
     @MainActor
+    func testParseTimeoutDefaultsToForegroundAndPropagatesAcrossBackupFailover() async throws {
+        let transport = StubTransport([
+            try responses(#"{"proposals":[]}"#),
+            .timedOut,
+            try responses(#"{"proposals":[{"kind":"idea","title":"备选成功"}]}"#)
+        ])
+        var provider = AIPreset.s2a.makeProvider()
+        provider.baseURL = "https://s2a.example.test"
+        provider.authentication = .none
+        provider.backupModel = "gpt-6.2-sol"
+        let (service, _) = makeService(provider, transport: transport)
+
+        _ = try await service.parse("前台请求", now: Date())
+        let proposals = try await service.parse("后台请求", now: Date(), timeout: 12)
+        XCTAssertEqual(proposals.map(\.title), ["备选成功"])
+
+        let requests = await transport.requests
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests.map(\.timeoutInterval), [60, 12, 12])
+        XCTAssertEqual(try requests.map { try requestBody($0)["model"] as? String },
+                       ["gpt-6.3-astra", "gpt-6.3-astra", "gpt-6.2-sol"])
+    }
+
+    func testKeychainAccessibilityAllowsLockedScreenBackgroundReads() {
+        let keychain = AIKeychain()
+        let id = UUID()
+        let payload = Data("secret-payload".utf8)
+        let expected = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+
+        XCTAssertEqual(keychain.accessibility as String, expected)
+
+        let update = keychain.updateAttributes(for: payload)
+        XCTAssertEqual(update[kSecValueData as String] as? Data, payload)
+        XCTAssertEqual(update[kSecAttrAccessible as String] as? String, expected)
+
+        let add = keychain.addAttributes(for: id, data: payload)
+        XCTAssertEqual(add[kSecValueData as String] as? Data, payload)
+        XCTAssertEqual(add[kSecAttrAccount as String] as? String, id.uuidString)
+        XCTAssertEqual(add[kSecAttrSynchronizable as String] as? Bool, false)
+        XCTAssertEqual(add[kSecAttrAccessible as String] as? String, expected)
+    }
+
+    @MainActor
     private func makeService(_ provider: AIProvider, transport: StubTransport,
                              zone: TimeZone = TimeZone(secondsFromGMT: 0)!) -> (AIService, MemoryKeys) {
         let keys = MemoryKeys()
@@ -558,6 +602,7 @@ private actor StubTransport: AITransport {
         case http(Int, Data, [String: String])
         case failure(String)
         case cancelled
+        case timedOut
 
         static func json(_ object: [String: Any]) throws -> Self {
             .http(200, try JSONSerialization.data(withJSONObject: object), [:])
@@ -575,6 +620,8 @@ private actor StubTransport: AITransport {
         switch queue.removeFirst() {
         case .cancelled:
             throw URLError(.cancelled)
+        case .timedOut:
+            throw URLError(.timedOut)
         case .failure(let secret):
             throw NSError(domain: "offline-stub", code: 1, userInfo: [NSLocalizedDescriptionKey: secret])
         case .http(let status, let data, let headers):

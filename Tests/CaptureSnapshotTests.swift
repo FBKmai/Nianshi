@@ -1,3 +1,4 @@
+import AppIntents
 import Foundation
 import XCTest
 @testable import Nianshi
@@ -132,8 +133,18 @@ final class CaptureSnapshotTests: XCTestCase {
         let command = WidgetVoiceIntent(snapshot: setup, assistant: .alf)
         XCTAssertEqual(command.command, "start")
         XCTAssertEqual(command.assistant, .alf)
+        XCTAssertFalse(DirectWidgetVoiceIntent.openAppWhenRun)
+        XCTAssertFalse(StopWidgetRecordingIntent.openAppWhenRun)
+        XCTAssertFalse(StopWidgetRecordingIntent.isDiscoverable)
         XCTAssertFalse(WidgetVoiceIntent.openAppWhenRun)
         XCTAssertFalse(FinishWidgetRecordingIntent.openAppWhenRun)
+        XCTAssertEqual(DirectWidgetVoiceIntent.authenticationPolicy, .requiresAuthentication)
+        XCTAssertEqual(StopWidgetRecordingIntent.authenticationPolicy, .requiresAuthentication)
+        XCTAssertEqual(WidgetVoiceIntent.authenticationPolicy, .requiresAuthentication)
+        XCTAssertEqual(FinishWidgetRecordingIntent.authenticationPolicy, .alwaysAllowed)
+        XCTAssertEqual(FinishWidgetRecordingIntent().sessionID, "")
+        XCTAssertEqual(FinishWidgetRecordingIntent(sessionID: WidgetVoiceRoute.token(start)).sessionID,
+                       WidgetVoiceRoute.token(start))
         for phase in [CaptureSnapshot.Phase.starting, .recording] {
             let take = CaptureSnapshot(phase: phase, date: start)
             XCTAssertEqual(WidgetVoiceIntent(snapshot: take).command, WidgetVoiceRoute.token(start))
@@ -259,5 +270,158 @@ final class CaptureSnapshotTests: XCTestCase {
         }
         XCTAssertTrue(Store.write(result, to: container, at: start))
         XCTAssertEqual(Store.read(from: container, at: start), result)
+    }
+
+    func testWidgetFeedSanitizationPrivacyAndRoundTrip() throws {
+        let taskID = UUID()
+        let ideaID = UUID()
+        let task = WidgetFeedItem(
+            id: taskID,
+            kind: .todo,
+            title: "  \n 周五\t\t交方案  ",
+            notePreview: "待办正文不应写入桌面共享",
+            due: start,
+            hasTime: true,
+            pinned: true,
+            favorite: false,
+            priority: 9,
+            subtaskDone: 7,
+            subtaskTotal: 3,
+            hasCalendar: true,
+            tags: [" 工作 ", "sk-secret123", "  ", "第二标签", "第三标签超限"]
+        )
+        XCTAssertEqual(task.title, "周五 交方案")
+        XCTAssertEqual(task.notePreview, "")
+        XCTAssertEqual(task.priority, 2)
+        XCTAssertEqual(task.subtaskTotal, 3)
+        XCTAssertEqual(task.subtaskDone, 3)
+        XCTAssertEqual(task.tags, ["工作", "第二标签"])
+
+        let untimed = WidgetFeedItem(id: UUID(), kind: .todo, title: "无期限任务", due: nil, hasTime: true, priority: -5, subtaskDone: -1, subtaskTotal: 200)
+        XCTAssertFalse(untimed.hasTime)
+        XCTAssertEqual(untimed.priority, 0)
+        XCTAssertEqual(untimed.subtaskDone, 0)
+        XCTAssertEqual(untimed.subtaskTotal, 99)
+
+        let secretIdea = WidgetFeedItem(
+            id: UUID(),
+            kind: .idea,
+            title: String(repeating: "灵", count: 48) + "sk-example",
+            notePreview: String(repeating: "摘", count: 40) + "Bearer example",
+            tags: ["API_KEY=example", "正常标签"]
+        )
+        XCTAssertTrue(secretIdea.title.isEmpty)
+        XCTAssertTrue(secretIdea.notePreview.isEmpty)
+        XCTAssertEqual(secretIdea.tags, ["正常标签"])
+
+        let idea = WidgetFeedItem(
+            id: ideaID,
+            kind: .idea,
+            title: "做一张声音地图",
+            notePreview: "  收录\n深夜\t白噪音  ",
+            favorite: true,
+            tags: ["声音"]
+        )
+        XCTAssertEqual(idea.notePreview, "收录 深夜 白噪音")
+
+        let manyTasks = (0..<8).map { WidgetFeedItem(id: UUID(), kind: .todo, title: "待办 \($0)") }
+        let feed = WidgetFeed(
+            tasks: [secretIdea] + manyTasks,
+            ideas: [idea],
+            openTaskCount: 1500,
+            overdueTaskCount: -2,
+            openIdeaCount: 1,
+            doneTodayCount: 3,
+            totalTodayCount: 8,
+            hidden: false,
+            updatedAt: start
+        )
+        XCTAssertEqual(feed.tasks.count, 6)
+        XCTAssertEqual(feed.openTaskCount, 999)
+        XCTAssertEqual(feed.overdueTaskCount, 0)
+
+        let data = try JSONEncoder().encode(feed)
+        XCTAssertEqual(try JSONDecoder().decode(WidgetFeed.self, from: data), feed)
+
+        // Hidden mode must strip all titles/items on both init AND decode.
+        let hiddenFeed = WidgetFeed(
+            tasks: [task],
+            ideas: [idea],
+            openTaskCount: 4,
+            overdueTaskCount: 1,
+            openIdeaCount: 2,
+            doneTodayCount: 1,
+            totalTodayCount: 5,
+            hidden: true,
+            updatedAt: start
+        )
+        XCTAssertTrue(hiddenFeed.tasks.isEmpty)
+        XCTAssertTrue(hiddenFeed.ideas.isEmpty)
+        XCTAssertEqual(hiddenFeed.openTaskCount, 4)
+        XCTAssertEqual(hiddenFeed.openIdeaCount, 2)
+        let hiddenBytes = try JSONEncoder().encode(hiddenFeed)
+        XCTAssertFalse(String(decoding: hiddenBytes, as: UTF8.self).contains("交方案"))
+
+        var rawJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        rawJSON["hidden"] = true
+        let forcedHidden = try JSONDecoder().decode(WidgetFeed.self, from: JSONSerialization.data(withJSONObject: rawJSON))
+        XCTAssertTrue(forcedHidden.hidden)
+        XCTAssertTrue(forcedHidden.tasks.isEmpty)
+        XCTAssertTrue(forcedHidden.ideas.isEmpty)
+    }
+
+    func testWidgetFeedAndTabPersistenceWithOversizedAndScopeIsolation() throws {
+        let container = temporaryContainer()
+        XCTAssertEqual(Store.feed(in: nil), .empty)
+        XCTAssertFalse(Store.saveFeed(.empty, in: nil))
+        XCTAssertEqual(Store.widgetTab(for: .direct, in: nil), .todo)
+        XCTAssertFalse(Store.saveWidgetTab(.idea, for: .direct, in: nil))
+
+        let item = WidgetFeedItem(id: UUID(), kind: .todo, title: "检查桌面待办同步", due: start, hasTime: true, tags: ["念时"])
+        let feed = WidgetFeed(
+            tasks: [item],
+            ideas: [],
+            openTaskCount: 1,
+            overdueTaskCount: 0,
+            openIdeaCount: 0,
+            doneTodayCount: 0,
+            totalTodayCount: 1,
+            hidden: false,
+            updatedAt: start
+        )
+        XCTAssertTrue(Store.saveFeed(feed, in: container))
+        XCTAssertEqual(Store.feed(in: container), feed)
+
+        let feedURL = Store.fileURL(in: container).deletingLastPathComponent().appending(path: "widget-feed-v1.json")
+        try Data(repeating: 0x20, count: 16385).write(to: feedURL)
+        XCTAssertEqual(Store.feed(in: container), .empty)
+        try Data("{".utf8).write(to: feedURL)
+        XCTAssertEqual(Store.feed(in: container), .empty)
+        XCTAssertTrue(Store.saveFeed(feed, in: container))
+        XCTAssertEqual(Store.feed(in: container), feed)
+
+        // Direct and configurable widgets keep independent tab selections.
+        XCTAssertEqual(Store.widgetTab(for: .direct, in: container), .todo)
+        XCTAssertEqual(Store.widgetTab(for: .configurable, in: container), .todo)
+        XCTAssertTrue(Store.saveWidgetTab(.idea, for: .direct, in: container))
+        XCTAssertEqual(Store.widgetTab(for: .direct, in: container), .idea)
+        XCTAssertEqual(Store.widgetTab(for: .configurable, in: container), .todo)
+        XCTAssertTrue(Store.saveWidgetTab(.idea, for: .configurable, in: container))
+        XCTAssertTrue(Store.saveWidgetTab(.todo, for: .direct, in: container))
+        XCTAssertEqual(Store.widgetTab(for: .direct, in: container), .todo)
+        XCTAssertEqual(Store.widgetTab(for: .configurable, in: container), .idea)
+
+        // Tab-switch intent defaults and background metadata.
+        XCTAssertFalse(SwitchWidgetFeedTabIntent.openAppWhenRun)
+        XCTAssertFalse(SwitchWidgetFeedTabIntent.isDiscoverable)
+        let defaultSwitch = SwitchWidgetFeedTabIntent()
+        XCTAssertEqual(defaultSwitch.tab, .todo)
+        XCTAssertEqual(defaultSwitch.scope, "direct")
+        let directIdea = SwitchWidgetFeedTabIntent(tab: .idea, direct: true)
+        XCTAssertEqual(directIdea.tab, .idea)
+        XCTAssertEqual(directIdea.scope, "direct")
+        let configurableTodo = SwitchWidgetFeedTabIntent(tab: .todo, direct: false)
+        XCTAssertEqual(configurableTodo.tab, .todo)
+        XCTAssertEqual(configurableTodo.scope, "configurable")
     }
 }

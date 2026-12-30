@@ -190,4 +190,140 @@ final class VoiceInboxTests: XCTestCase {
         XCTAssertEqual(last.visible.count, 1)
         XCTAssertEqual(last.voiceSnapshot(), CaptureSnapshot(phase: .result, category: .idea, title: "一张地图", count: 1, date: now))
     }
+
+    @MainActor func testWidgetVoiceBatchUndoWithEmptyDraftPreservesIsolationAndClearsSyncError() async throws {
+        let store = try book()
+        let reference = Date(timeIntervalSinceReferenceDate: 234567)
+        let originalDraftReference = store.draft.reference
+        XCTAssertTrue(store.draft.text.isEmpty)
+        var history: [CaptureSnapshot] = []
+        store.snapshotSink = { history.append($0); return true }
+        store.voiceParserOverride = { _, _ in
+            [Proposal(kind: .idea, title: "灵感一"), Proposal(kind: .task, title: "任务二")]
+        }
+        let memo = try XCTUnwrap(store.enqueueVoice("桌面语音原文", reference: reference))
+        let task = try XCTUnwrap(store.voiceJobs[memo.id]?.task)
+        await task.value
+        XCTAssertEqual(store.visible.count, 2)
+        XCTAssertEqual(store.undoIDs.count, 2)
+
+        let first = try XCTUnwrap(store.visible.first { $0.title == "灵感一" })
+        let second = try XCTUnwrap(store.visible.first { $0.title == "任务二" })
+        first.syncError = "旧的日历错误"
+        second.calendarID = "existing-calendar-link"
+        second.syncError = "旧的日历错误"
+        XCTAssertTrue(store.persist())
+
+        store.undoBatch()
+        XCTAssertTrue(store.visible.isEmpty)
+        XCTAssertTrue(store.undoIDs.isEmpty)
+        XCTAssertTrue(store.draft.text.isEmpty)
+        XCTAssertEqual(store.draft.reference, originalDraftReference)
+        XCTAssertEqual(history.last, .empty)
+        XCTAssertNotNil(first.deletedAt)
+        XCTAssertNotNil(second.deletedAt)
+        XCTAssertFalse(first.pendingSync)
+        XCTAssertNil(first.syncError)
+        XCTAssertTrue(second.pendingSync)
+    }
+
+    @MainActor func testRetryVoicePropagatesShortTimeoutAndFailsOverToBackupModel() async throws {
+        let reply = try VoiceStubTransport.responses(#"{"proposals":[{"kind":"task","title":"寄快递"}]}"#)
+        let transport = VoiceStubTransport([.timedOut, reply])
+        var provider = AIPreset.s2a.makeProvider()
+        provider.baseURL = "https://s2a.example.test"
+        provider.authentication = .none
+        provider.backupModel = "gpt-6.2-sol"
+        let service = AIService(configuration: AIConfiguration(providers: [provider], activeID: provider.id),
+                                keyStore: VoiceMemoryKeys(), transport: transport)
+        let store = try Notebook(preview: true, ai: service)
+        store.reviewEveryVoice = { false }
+
+        let memo = try XCTUnwrap(store.enqueueVoice("记得寄快递", reference: Date()))
+        let task = try XCTUnwrap(store.voiceJobs[memo.id]?.task)
+        await task.value
+
+        XCTAssertEqual(store.visible.map(\.title), ["寄快递"])
+        XCTAssertTrue(store.voiceMemos.isEmpty)
+        let requests = await transport.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.map(\.timeoutInterval), [Notebook.voiceParseTimeout, Notebook.voiceParseTimeout])
+        let models = try requests.map { request -> String? in
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            return json["model"] as? String
+        }
+        XCTAssertEqual(models, ["gpt-6.3-astra", "gpt-6.2-sol"])
+    }
+
+    @MainActor func testRetryVoicePreservesSanitizedAIErrorInMemoWithoutLeakingToSnapshot() async throws {
+        let secret = "sensitive-provider-secret-body"
+        let transport = VoiceStubTransport([.http(401, Data(secret.utf8)), .timedOut])
+        var provider = AIPreset.s2a.makeProvider()
+        provider.baseURL = "https://s2a.example.test"
+        provider.authentication = .none
+        let service = AIService(configuration: AIConfiguration(providers: [provider], activeID: provider.id),
+                                keyStore: VoiceMemoryKeys(), transport: transport)
+        let store = try Notebook(preview: true, ai: service)
+        store.reviewEveryVoice = { false }
+
+        let memo = try XCTUnwrap(store.enqueueVoice("记得寄快递", reference: Date()))
+        let firstTask = try XCTUnwrap(store.voiceJobs[memo.id]?.task)
+        await firstTask.value
+
+        let unauthorizedMessage = try XCTUnwrap(AIError.unauthorized.errorDescription)
+        XCTAssertEqual(memo.problem?.contains(unauthorizedMessage), true)
+        XCTAssertEqual(memo.problem?.contains(secret), false)
+        let snapshot = store.voiceSnapshot()
+        XCTAssertEqual(snapshot.phase, .review)
+        XCTAssertFalse(snapshot.title.contains(secret))
+        XCTAssertFalse(snapshot.title.contains(unauthorizedMessage))
+
+        store.retryVoice(memo)
+        let secondTask = try XCTUnwrap(store.voiceJobs[memo.id]?.task)
+        await secondTask.value
+
+        let timeoutMessage = try XCTUnwrap(AIError.timeout.errorDescription)
+        XCTAssertEqual(memo.problem?.contains(timeoutMessage), true)
+        XCTAssertEqual(memo.problem?.contains(secret), false)
+    }
+}
+
+private final class VoiceMemoryKeys: AIKeyStore {
+    var values: [UUID: AICredential] = [:]
+    func credential(for id: UUID) throws -> AICredential? { values[id] }
+    func write(_ credential: AICredential?, for id: UUID) throws { values[id] = credential }
+}
+
+private actor VoiceStubTransport: AITransport {
+    enum Reply: Sendable {
+        case http(Int, Data)
+        case timedOut
+    }
+
+    private var queue: [Reply]
+    private(set) var requests: [URLRequest] = []
+
+    init(_ queue: [Reply]) { self.queue = queue }
+
+    static func responses(_ text: String) throws -> Reply {
+        let items: [[String: Any]] = [
+            ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: ["status": "completed", "output": items])
+        return .http(200, data)
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        guard let url = request.url, !queue.isEmpty else { throw URLError(.badURL) }
+        switch queue.removeFirst() {
+        case .timedOut:
+            throw URLError(.timedOut)
+        case .http(let status, let data):
+            guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+            else { throw URLError(.badServerResponse) }
+            return (data, response)
+        }
+    }
 }

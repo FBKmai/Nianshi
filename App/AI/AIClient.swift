@@ -63,10 +63,12 @@ struct AIConnection: Sendable {
 struct AIClient: Sendable {
     let transport: any AITransport
 
-    func generate(_ text: String, instructions: String, via connection: AIConnection) async throws -> String {
+    func generate(_ text: String, instructions: String, via connection: AIConnection,
+                  timeout: TimeInterval? = nil) async throws -> String {
         let provider = connection.provider
         guard !provider.defaultModel.isEmpty else { throw AIError.missingModel }
         var request = try connection.request(path: provider.generationPath, fallback: provider.api.defaultRoute)
+        if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         do {

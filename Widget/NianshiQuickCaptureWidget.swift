@@ -21,8 +21,8 @@ struct NianshiDirectCaptureWidget: Widget {
             QuickCaptureWidgetView(entry: entry, direct: true)
         }
         .configurationDisplayName("念时直录")
-        .description("点整张卡片录音，再点或停顿 4 秒结束。助手和风格在念时设置中选择。")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .description("点海报录音，再点或停顿 4 秒结束；大号卡片支持待办与灵感切换。")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
         .contentMarginsDisabled()
     }
 }
@@ -34,29 +34,34 @@ struct NianshiQuickCaptureWidget: Widget {
             QuickCaptureWidgetView(entry: entry)
         }
         .configurationDisplayName("念时速记")
-        .description("点任意位置录音，再点或停顿 4 秒结束。长按编辑，换助手和风格。")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .description("点海报录音，长按换助手和风格；大号卡片支持待办与灵感切换。")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
         .contentMarginsDisabled()
     }
 }
 
-private nonisolated struct QuickCaptureEntry: TimelineEntry {
+nonisolated struct QuickCaptureEntry: TimelineEntry {
     let date: Date
     let snapshot: CaptureSnapshot
     var assistant: CaptureAssistant = .bridget
     var style: CaptureStyle = .street
     enum Connection { case shared, waiting, unavailable }
     var connection: Connection = .shared
+    var feed: WidgetFeed = .empty
+    var activeTab: WidgetFeedTab = .todo
 }
 
 private extension QuickCaptureEntry {
-    static func load(_ appearance: CaptureAppearance, preview: Bool) -> Self {
+    static func load(_ appearance: CaptureAppearance, scope: CaptureSnapshotStore.TabScope, preview: Bool) -> Self {
         let snapshot = preview ? CaptureSnapshot.empty : CaptureSnapshotStore.storedSnapshot
         let now = Date.now
         let connection: Connection = snapshot != nil ? .shared :
             (CaptureSnapshotStore.isAvailable ? .waiting : .unavailable)
+        let feed = preview ? WidgetFeed.previewSample : CaptureSnapshotStore.feed()
+        let activeTab: WidgetFeedTab = preview ? .todo : CaptureSnapshotStore.widgetTab(for: scope)
         return Self(date: now, snapshot: snapshot?.resolved(at: now) ?? .empty,
-                    assistant: appearance.assistant, style: appearance.style, connection: connection)
+                    assistant: appearance.assistant, style: appearance.style,
+                    connection: connection, feed: feed, activeTab: activeTab)
     }
 
     func timeline(for signal: CaptureSnapshotStore.Signal, preview: Bool) -> Timeline<Self> {
@@ -64,7 +69,8 @@ private extension QuickCaptureEntry {
         if let expiry = snapshot.expiresAt, expiry > date {
             // A dead app process must not strand a stale Stop button on the Home Screen.
             let expired = Self(date: expiry, snapshot: snapshot.resolved(at: expiry),
-                               assistant: assistant, style: style, connection: connection)
+                               assistant: assistant, style: style, connection: connection,
+                               feed: feed, activeTab: activeTab)
             return Timeline(entries: [self, expired], policy: .after(expiry))
         }
         // A first timeline can precede first launch or the first successful group write.
@@ -79,11 +85,11 @@ private struct DirectCaptureProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (QuickCaptureEntry) -> Void) {
-        completion(.load(CaptureSnapshotStore.appearance(), preview: context.isPreview))
+        completion(.load(CaptureSnapshotStore.appearance(), scope: .direct, preview: context.isPreview))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<QuickCaptureEntry>) -> Void) {
-        let current = QuickCaptureEntry.load(CaptureSnapshotStore.appearance(), preview: context.isPreview)
+        let current = QuickCaptureEntry.load(CaptureSnapshotStore.appearance(), scope: .direct, preview: context.isPreview)
         completion(current.timeline(for: .direct, preview: context.isPreview))
     }
 }
@@ -94,7 +100,8 @@ private struct QuickCaptureProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: CaptureAppearanceIntent, in context: Context) async -> QuickCaptureEntry {
-        .load(CaptureAppearance(assistant: configuration.assistant, style: configuration.style), preview: context.isPreview)
+        .load(CaptureAppearance(assistant: configuration.assistant, style: configuration.style),
+              scope: .configurable, preview: context.isPreview)
     }
 
     func timeline(for configuration: CaptureAppearanceIntent, in context: Context) async -> Timeline<QuickCaptureEntry> {
@@ -109,10 +116,52 @@ private struct QuickCaptureWidgetView: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.showsWidgetContainerBackground) private var showsBackground
+
+    private var fullColor: Bool { renderingMode == .fullColor && showsBackground }
+
+    var body: some View {
+        Group {
+            switch family {
+            case .systemLarge:
+                LargeCaptureWidgetView(entry: entry, direct: direct)
+            case .systemExtraLarge:
+                ExtraLargeCaptureWidgetView(entry: entry, direct: direct)
+            default:
+                GeometryReader { geo in
+                    CaptureHeroButton(
+                        entry: entry,
+                        direct: direct,
+                        medium: family == .systemMedium,
+                        width: geo.size.width,
+                        height: geo.size.height
+                    )
+                }
+            }
+        }
+        .containerBackground(for: .widget) {
+            if fullColor {
+                if family == .systemLarge || family == .systemExtraLarge {
+                    WidgetThemePalette(card: entry.assistant.card, contrast: entry.style == .paper, fullColor: true).panelBackground
+                } else {
+                    CapturePoster.ink
+                }
+            }
+        }
+    }
+}
+
+struct CaptureHeroButton: View {
+    let entry: QuickCaptureEntry
+    let direct: Bool
+    let medium: Bool
+    let width: CGFloat
+    let height: CGFloat
+
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
     @Environment(\.redactionReasons) private var redaction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var medium: Bool { family == .systemMedium }
     private var fullColor: Bool { renderingMode == .fullColor && showsBackground }
     private var hidden: Bool { redaction.contains(.privacy) || redaction.contains(.placeholder) }
     private var state: CaptureSnapshot { entry.snapshot }
@@ -140,32 +189,26 @@ private struct QuickCaptureWidgetView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            // The artwork IS the button label. No overlay toggle or opaque optimistic
-            // state: only a snapshot published by the recorder can show recording.
-            let label = face(width: geo.size.width, height: geo.size.height)
-                .contentShape(Rectangle())
-            Group {
-                if recording || state.phase == .starting {
-                    // No assistant selection or start routing on the stop path.
-                    // A late tap can only stop the session shown on this card.
-                    Button(intent: FinishWidgetRecordingIntent(sessionID: WidgetVoiceRoute.token(state.date))) {
-                        label.invalidatableContent()
-                    }
-                } else if direct && !busy {
-                    Button(intent: DirectWidgetVoiceIntent()) { label }
-                } else {
-                    // A stale Busy never starts a take.
-                    Button(intent: WidgetVoiceIntent(snapshot: state, assistant: entry.assistant)) { label }
-                }
+        // The artwork IS the button label. No overlay toggle or opaque optimistic
+        // state: only a snapshot published by the recorder can show recording.
+        let label = face(width: width, height: height)
+            .contentShape(Rectangle())
+        Group {
+            if recording || state.phase == .starting {
+                // Parameter-free stop matching DirectWidgetVoiceIntent so WidgetKit
+                // keeps the control background-only without parameter resolution,
+                // while a stale stop card still cannot start a new recording.
+                Button(intent: StopWidgetRecordingIntent()) { label }
+            } else if direct && !busy {
+                Button(intent: DirectWidgetVoiceIntent()) { label }
+            } else {
+                // A stale Busy never starts a take.
+                Button(intent: WidgetVoiceIntent(snapshot: state, assistant: entry.assistant)) { label }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: actionLabel))
-            .accessibilityValue(Text(verbatim: busy ? detail : headline + "，" + detail))
         }
-        .containerBackground(for: .widget) {
-            if fullColor { CapturePoster.ink }
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: actionLabel))
+        .accessibilityValue(Text(verbatim: busy ? detail : headline + "，" + detail))
     }
 
     private func face(width w: CGFloat, height h: CGFloat) -> some View {
@@ -426,11 +469,37 @@ private struct QuickCaptureWidgetView: View {
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .review, category: .reminder, title: "明早九点带伞"), assistant: .alf)
     QuickCaptureEntry(date: .now, snapshot: .init(phase: .failed, failure: .timeout))
 }
+
+#Preview("加长版 · 方案A", as: .systemLarge) {
+    NianshiQuickCaptureWidget()
+} timeline: {
+    QuickCaptureEntry(date: .now, snapshot: .empty, assistant: .wanzhou, feed: .previewSample, activeTab: .todo)
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .recording), assistant: .card14B, feed: .previewSample, activeTab: .idea)
+    QuickCaptureEntry(date: .now, snapshot: .empty, assistant: .card17, feed: .previewSample, activeTab: .todo)
+}
+
+#Preview("超级加长版 · 双栏", as: .systemExtraLarge) {
+    NianshiQuickCaptureWidget()
+} timeline: {
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .result, category: .idea, title: "做一张城市深夜声音地图专题页"), assistant: .bridget, feed: .previewSample, activeTab: .todo)
+    QuickCaptureEntry(date: .now, snapshot: .init(phase: .recording), assistant: .card08, feed: .previewSample, activeTab: .idea)
+}
 #endif
 
-private extension Color {
+extension Color {
     init(cardRGB value: UInt32) {
         self.init(red: Double(value >> 16) / 255, green: Double((value >> 8) & 255) / 255,
                   blue: Double(value & 255) / 255)
+    }
+
+    static func mixed(cardRGB a: UInt32, withRGB b: UInt32, ratio: Double) -> Color {
+        let clamped = min(1, max(0, ratio))
+        let r1 = Double(a >> 16) / 255, g1 = Double((a >> 8) & 255) / 255, b1 = Double(a & 255) / 255
+        let r2 = Double(b >> 16) / 255, g2 = Double((b >> 8) & 255) / 255, b2 = Double(b & 255) / 255
+        return Color(
+            red: r1 * (1 - clamped) + r2 * clamped,
+            green: g1 * (1 - clamped) + g2 * clamped,
+            blue: b1 * (1 - clamped) + b2 * clamped
+        )
     }
 }
